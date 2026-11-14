@@ -7,6 +7,7 @@
 
 import { CMD, SPACE, MAX_CHUNK, TRACKS_LEN, WRITE_STATUS, device as reply, decodeCommand } from './proto.js';
 import * as M from './model.js';
+import { SeqUnit } from './seqmock.js';
 
 const MODE = { SEQUENCER: 0, CONTROLLER: 1 };
 
@@ -23,7 +24,9 @@ const TRACK_FIELDS = { channel: 0, machine: 1, output: 2, aType: 3, aNum: 4, bTy
 
 export class MockBcr32 {
   // speed 'usb' = a few ms per message (scaled by timeScale), 'fast' = no delays.
-  constructor(image = M.blankImage(), { fw = [0, 23], speed = 'usb', timeScale = 1 } = {}) {
+  // seq: the sequencer (seqmock.js) a unit with 0.39 or later answers spaces 4-6 from; a fresh one
+  // if none is given.
+  constructor(image = M.blankImage(), { fw = [0, 23], speed = 'usb', timeScale = 1, seq = null } = {}) {
     this.store = Uint8Array.from(image); // what survives a power-off
     this.ram = Uint8Array.from(image); // what READ and WRITE see
     this.live = Uint8Array.from(image); // what the controller plays (RELOAD)
@@ -34,6 +37,10 @@ export class MockBcr32 {
     this.page = 0;
     this.touchOn = false;
     this.tracks = tracksImage(); // space 3, read-only (0.29)
+    this.seq = fw[0] > 0 || fw[1] >= 39 ? seq ?? new SeqUnit() : null; // spaces 4-6 (0.39)
+    if (this.seq) this.seq.onChange = () => this._seqChanged();
+    this.seqSent = -Infinity; // when the last 37 went out
+    this.seqTimer = 0;
     this.handling = false;
     this.edits = new Map(); // cell -> record, for the page in view (EDIT)
     this.texts = [new Map(), new Map()]; // labels, value texts: cell -> 4 characters
@@ -144,6 +151,9 @@ export class MockBcr32 {
           data = this.tracks.slice(c.addr, c.addr + c.len);
         } else if (c.space === SPACE.INTERNAL || c.space === SPACE.FLASH) {
           data = new Uint8Array(c.len).fill(c.space === SPACE.FLASH ? 0xFF : 0);
+        } else if (this.seq && c.space >= SPACE.PROJECT && c.space <= SPACE.LINES) {
+          data = this.seq.read(c.space, c.addr, c.len);
+          if (!data) return err(2);
         } else return err(2);
         this.stats.reads++;
         const msg = reply.readReply(c.space, c.addr, data);
@@ -156,9 +166,16 @@ export class MockBcr32 {
       }
       case CMD.WRITE: {
         let status = c.status ?? WRITE_STATUS.OK;
-        if (!status && (c.space !== SPACE.CONTROLLER || c.addr + c.len > M.SIZE)) status = WRITE_STATUS.RANGE;
+        const seq = this.seq && c.space >= SPACE.PROJECT && c.space <= SPACE.LINES;
+        if (!status && !seq && (c.space !== SPACE.CONTROLLER || c.addr + c.len > M.SIZE)) status = WRITE_STATUS.RANGE;
         if (!status && this.faults.writeStatus) status = this.faults.writeStatus;
-        if (!status) {
+        if (!status && seq) {
+          status = this.seq.write(c.space, c.addr, c.data); // the sequencer's rules (seqmock.js)
+          if (!status) {
+            this.stats.writes++;
+            this.stats.bytesWritten += c.len;
+          }
+        } else if (!status) {
           this.ram.set(c.data, c.addr);
           this.stats.writes++;
           this.stats.bytesWritten += c.len;
@@ -261,6 +278,19 @@ export class MockBcr32 {
     this.tracks[3] = (this.tracks[3] + 1) & 0x7F;
     this._updated('tracks');
     this._event(reply.tracks(this.tracks[3]));
+  }
+
+  // Spaces 4-6 changed: 37 counter to the host, at most one a second (the 'fast' mock: at once).
+  _seqChanged() {
+    this._updated('seq');
+    if (this.seqTimer) return;
+    const gap = this.speed === 'fast' ? 0 : 1000 * this.timeScale;
+    const wait = Math.max(0, this.seqSent + gap - performance.now());
+    this.seqTimer = setTimeout(() => {
+      this.seqTimer = 0;
+      this.seqSent = performance.now();
+      if (this.port) this._send(reply.seq(this.seq.counter), 1);
+    }, wait);
   }
 
   powerCycle() {

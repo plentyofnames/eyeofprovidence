@@ -1,0 +1,505 @@
+// The sequencer as Rotary Club's spaces 4-6 (0.39 on; docs/controller-protocol.md, "The
+// sequencer"): space 4 the project (head, globals, jacks, 16 tracks of 32 bytes at 0x100), space 5
+// the 64 arrangements of 64 bytes, space 6 the lines (0x800 bytes each at 0x800 x (64 t + n)).
+// Two-byte numbers are little-endian. Names and value lists as the unit's (fw/surface/panel.c,
+// fw/engines/zaq.c, fw/core/lanes.h, fw/surface/project.h).
+
+import { noteName } from './model.js';
+import { MAX_CHUNK } from './proto.js';
+
+export const SP = { PROJECT: 4, ARRS: 5, LINES: 6 };
+export const MIN_FW = [0, 39];
+export const seqSupported = (info) => !!info && (info.fwMajor > MIN_FW[0] || (info.fwMajor === MIN_FW[0] && info.fwMinor >= MIN_FW[1]));
+
+export const TRACKS = 16;
+export const LINES = 64; // a track's lines: T1-1 ... T4-16
+export const ARRS = 64;
+export const STEPS = 64;
+export const MAX_LANES = 15;
+export const PROJ_SIZE = 0x300;
+export const TRACK_AT = 0x100;
+export const TRACK_SIZE = 32;
+export const ARR_SIZE = 64;
+export const ARRS_SIZE = ARRS * ARR_SIZE;
+export const LINE_SIZE = 0x800;
+export const HEAD_SIZE = 0x40; // a line's head: settings and lane ids
+export const LANES_AT = 0x40;
+export const LANE_SIZE = 2 * STEPS;
+export const SIZE = { 4: PROJ_SIZE, 5: ARRS_SIZE, 6: TRACKS * LINES * LINE_SIZE };
+export const NONE = 0xFF;
+
+export const P = { TEMPO: 0x10, SHUFFLE: 0x12, SYNC: 0x13, CLOCK_IN: 0x14, PC_IN: 0x15, PC_OUT: 0x16, PC_CH: 0x17, SCALE: 0x18, ROOT: 0x1A, RESET: 0x1B, CHANGE: 0x1C, ARR_LAST: 0x1D, TEMPO_NOW: 0x1E, LEVELS: 0x20, JACKS: 0x30 };
+export const T = { MACHINE: 0, CHANNEL: 1, OUTPUT: 2, A_TYPE: 3, A_CC: 4, B_TYPE: 5, B_CC: 6, MUTED: 7, CHORD_CC: 8, CHORD_TRIM: 9, TIMBRE_CC: 10, TIMBRE_TRIM: 11, WINDOW: 12, PLAYING: 13, CHAIN: 14 };
+export const A = { USED: 0, OWN_TEMPO: 1, TEMPO: 2, SET: 4, MUTES: 6, LINE: 8, CHAIN_LO: 24, CHAIN_HI: 40 };
+export const L = { HAS: 0, UNSAVED: 1, ENGINE: 2, LENGTH: 3, START: 4, OFFSET: 5, STEP: 6, DIRECTION: 7, SHUFFLE: 8, ROOT: 9, SCALE: 10, LANES: 12, FILLED: 13, IDS: 0x10 };
+
+export const trackAddr = (t) => TRACK_AT + TRACK_SIZE * t;
+export const jackAddr = (j) => P.JACKS + 2 * j; // j 0-3: CV 1-4, 4-7: Gate 1-4
+export const arrAddr = (a) => ARR_SIZE * a;
+export const lineIndex = (t, n) => LINES * t + n;
+export const lineAddr = (t, n) => LINE_SIZE * lineIndex(t, n);
+export const laneAddr = (k) => LANES_AT + LANE_SIZE * k;
+// T1-1 ... T4-16, as the unit names a line after the key that holds it
+export const lineName = (n) => (n === NONE || n === undefined ? 'none' : `T${(n >> 4) + 1}-${(n & 15) + 1}`);
+export const arrName = (a) => (a === NONE ? 'none' : `arr ${a + 1}`);
+
+// ---------------------------------------------------------------- bytes
+
+export const u16 = (b, a) => b[a] | (b[a + 1] << 8);
+export function put16(b, a, v) {
+  b[a] = v & 0xFF;
+  b[a + 1] = (v >> 8) & 0xFF;
+}
+export const s8 = (v) => (v > 127 ? v - 256 : v);
+export const s16 = (v) => (v > 32767 ? v - 65536 : v);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
+
+// ---------------------------------------------------------------- the fields, byte by byte
+
+// Each byte's field: {start, size, kind} with kind 'rw' (a host may write it), 'ro' (read-only:
+// ignored in a WRITE), 'res' (reserved, FF) or 'lane' (a line's steps: a WRITE there is refused).
+// A WRITE takes a field only when it covers it whole, so Send never splits one.
+function table(size, entries, fill = 'res') {
+  const t = new Array(size);
+  for (let a = 0; a < size; a++) t[a] = { start: a, size: 1, kind: fill };
+  for (const [off, n, kind] of entries) for (let k = 0; k < n; k++) t[off + k] = { start: off, size: n, kind };
+  return t;
+}
+const PROJ_TABLE = table(TRACK_AT, [
+  [0, 5, 'ro'],
+  [P.TEMPO, 2, 'rw'], [P.SHUFFLE, 1, 'rw'], [P.SYNC, 1, 'rw'], [P.CLOCK_IN, 1, 'rw'], [P.PC_IN, 1, 'rw'], [P.PC_OUT, 1, 'rw'], [P.PC_CH, 1, 'rw'],
+  [P.SCALE, 2, 'rw'], [P.ROOT, 1, 'rw'], [P.RESET, 1, 'rw'], [P.CHANGE, 1, 'rw'],
+  [P.ARR_LAST, 1, 'ro'], [P.TEMPO_NOW, 2, 'ro'], [P.LEVELS, 1, 'rw'],
+  ...Array.from({ length: 8 }, (_, j) => [jackAddr(j), 2, 'rw']), // a jack's track and kind go together
+]);
+const TRACK_TABLE = table(TRACK_SIZE, [
+  ...Array.from({ length: 13 }, (_, k) => [k, 1, 'rw']),
+  [T.PLAYING, 1, 'ro'], [T.CHAIN, 2, 'rw'], // the chain's first and last go together
+]);
+const ARR_TABLE = table(ARR_SIZE, [
+  [A.USED, 1, 'rw'], [A.OWN_TEMPO, 1, 'rw'], [A.TEMPO, 2, 'rw'], [A.SET, 2, 'rw'], [A.MUTES, 2, 'rw'],
+  ...Array.from({ length: 48 }, (_, k) => [A.LINE + k, 1, 'rw']),
+]);
+const LINE_TABLE = table(HEAD_SIZE, [
+  [L.HAS, 1, 'ro'], [L.UNSAVED, 1, 'ro'], [L.ENGINE, 1, 'ro'],
+  ...[L.LENGTH, L.START, L.OFFSET, L.STEP, L.DIRECTION, L.SHUFFLE, L.ROOT].map((o) => [o, 1, 'rw']),
+  [L.SCALE, 2, 'rw'], [L.LANES, 1, 'ro'], [L.FILLED, 1, 'ro'],
+  ...Array.from({ length: MAX_LANES }, (_, k) => [L.IDS + k, 1, 'ro']),
+]);
+
+// The field at addr of a space: {start, size, kind} (start in the space).
+export function fieldAt(space, addr) {
+  let base;
+  let f;
+  if (space === SP.PROJECT) {
+    if (addr >= TRACK_AT && addr < TRACK_AT + TRACKS * TRACK_SIZE) {
+      base = addr - ((addr - TRACK_AT) % TRACK_SIZE);
+      f = TRACK_TABLE[addr - base];
+    } else {
+      base = 0;
+      f = addr < TRACK_AT ? PROJ_TABLE[addr] : { start: addr, size: 1, kind: 'res' };
+    }
+  } else if (space === SP.ARRS) {
+    base = addr - (addr % ARR_SIZE);
+    f = ARR_TABLE[addr - base];
+  } else if (space === SP.LINES) {
+    base = addr - (addr % LINE_SIZE);
+    const o = addr - base;
+    f = o < HEAD_SIZE ? LINE_TABLE[o] : { start: o, size: 1, kind: 'lane' };
+  } else return { start: addr, size: 1, kind: 'res' };
+  return { start: base + f.start, size: f.size, kind: f.kind };
+}
+export const writable = (space, addr) => fieldAt(space, addr).kind === 'rw';
+
+// Fields the firmware takes as a pair from one WRITE that aren't next to each other: an
+// arrangement's chain for a track (its first line at 24 + t, its last at 40 + t). With both
+// changed they must go in one message (one alone is checked against the other's old value).
+function partner(space, start) {
+  if (space !== SP.ARRS) return null;
+  const o = start % ARR_SIZE;
+  if (o >= A.CHAIN_LO && o < A.CHAIN_LO + TRACKS) return start + 16;
+  return null;
+}
+
+// The WRITEs that turn `dev` into `img` (a region of a space starting at `base`): only the changed
+// fields, writable ones, whole; runs of adjacent changed fields joined, at most `max` bytes a
+// message and never split inside a field. An arrangement's chain whose first and last both
+// changed goes in one message, with the bytes between them as the editor has them.
+export function seqChunks(space, img, dev, { base = 0, max = MAX_CHUNK } = {}) {
+  const fields = [];
+  for (let i = 0; i < img.length;) {
+    const f = fieldAt(space, base + i);
+    const s = f.start - base;
+    const n = Math.min(f.size, img.length - s);
+    if (f.kind === 'rw' && changedRange(img, dev, s, n)) fields.push({ s, n });
+    i = s + n;
+  }
+  // linked pairs: the stretch from the first to the second becomes one run
+  const spans = [];
+  if (space === SP.ARRS) {
+    const at = new Set(fields.map((f) => f.s));
+    for (const f of fields) {
+      const p = partner(space, base + f.s);
+      if (p !== null && at.has(p - base)) spans.push([f.s, p - base + 1]);
+    }
+  }
+  const runs = [];
+  for (const f of fields) {
+    const last = runs[runs.length - 1];
+    if (last && last.end === f.s) {
+      last.end = f.s + f.n;
+      last.fields.push(f);
+    } else runs.push({ start: f.s, end: f.s + f.n, fields: [f] });
+  }
+  for (const [s, e] of spans) {
+    // every run inside [s, e) joins the first; the bytes between come along as fields
+    const inside = runs.filter((r) => r.end > s && r.start < e);
+    if (inside.length < 2) continue;
+    const lo = Math.min(...inside.map((r) => r.start));
+    const hi = Math.max(...inside.map((r) => r.end));
+    const merged = { start: lo, end: hi, fields: [] };
+    for (let i = lo; i < hi;) {
+      const f = fieldAt(space, base + i);
+      merged.fields.push({ s: f.start - base, n: f.size });
+      i = f.start - base + f.size;
+    }
+    runs.splice(runs.indexOf(inside[0]), inside.length, merged);
+  }
+  const out = [];
+  for (const r of runs) {
+    let s = r.start;
+    let e = s;
+    for (const f of r.fields) {
+      if (f.s + f.n - s > max) {
+        out.push({ off: s, addr: base + s, data: img.slice(s, e) });
+        s = f.s;
+      }
+      e = f.s + f.n;
+    }
+    out.push({ off: s, addr: base + s, data: img.slice(s, e) });
+  }
+  return out;
+}
+
+export function changedRange(img, dev, s, n) {
+  if (!dev) return false;
+  for (let k = 0; k < n; k++) if (img[s + k] !== dev[s + k]) return true;
+  return false;
+}
+
+// Bytes of changed writable fields (what Send would write, without linked pairs' gaps).
+export function changedBytes(space, img, dev, base = 0) {
+  if (!dev) return 0;
+  let n = 0;
+  for (let i = 0; i < img.length;) {
+    const f = fieldAt(space, base + i);
+    const s = f.start - base;
+    if (f.kind === 'rw' && changedRange(img, dev, s, f.size)) n += f.size;
+    i = s + f.size;
+  }
+  return n;
+}
+
+// ---------------------------------------------------------------- names and value lists
+
+export const MACHINES = ['M303', 'TD-3', 'Generic', 'Plaits Chords', 'off', 'TX81Z', 'Proteus 2000', 'Knights Sampler'];
+export const MACHINE_SHORT = ['M303', 'TD-3', 'Generic', 'Plaits', 'off', 'TX81Z', 'P2K', 'Knights'];
+export const MACHINE_ORDER = [4, 2, 0, 3, 1, 5, 6, 7]; // as the MODE knob runs
+export const M = { M303: 0, TD3: 1, GENERIC: 2, PLAITS: 3, OFF: 4, TX81Z: 5, P2K: 6, KNIGHTS: 7 };
+export const OUTPUTS = ['USB', 'DIN A', 'DIN B', 'none (jacks)'];
+export const SENDERS = ['off', 'CC', 'Prog change', 'Aftertouch', 'Pitch bend'];
+export const SYNCS = ['auto', 'internal', 'external'];
+export const CLOCK_INS = ['USB', 'DIN'];
+export const PC_INS = ['off', 'USB', 'DIN'];
+export const PC_OUTS = ['off', 'USB', 'DIN A', 'DIN B'];
+export const ROOTS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const B = (...ns) => ns.reduce((m, n) => m | (1 << n), 0);
+export const SCALES = [ // panel.c s_scales: bit 0 = the root
+  ['chromatic', 0x0FFF], ['major', B(0, 2, 4, 5, 7, 9, 11)], ['minor', B(0, 2, 3, 5, 7, 8, 10)],
+  ['harm minor', B(0, 2, 3, 5, 7, 8, 11)], ['mel minor', B(0, 2, 3, 5, 7, 9, 11)], ['dorian', B(0, 2, 3, 5, 7, 9, 10)],
+  ['phrygian', B(0, 1, 3, 5, 7, 8, 10)], ['lydian', B(0, 2, 4, 6, 7, 9, 11)], ['mixolydian', B(0, 2, 4, 5, 7, 9, 10)],
+  ['locrian', B(0, 1, 3, 5, 6, 8, 10)], ['maj pent', B(0, 2, 4, 7, 9)], ['min pent', B(0, 3, 5, 7, 10)],
+  ['blues', B(0, 3, 5, 6, 7, 10)], ['whole tone', B(0, 2, 4, 6, 8, 10)],
+].map(([name, mask]) => ({ name, mask }));
+export const scaleName = (mask) => SCALES.find((s) => s.mask === mask)?.name ?? `0x${mask.toString(16).toUpperCase().padStart(3, '0')}`;
+export const STEP_NAMES = ['1/16', '1/32t', '1/32', '1/16t', '1/8t', '1/8', '1/4t', '1/4', '1/2', 'a bar'];
+export const DIRECTIONS = ['forward', 'backward', 'pendulum', 'random', 'ping-pong'];
+export const WINDOWS = ['250 ms', '500 ms', '1 s', '2 s'];
+export const CV_KINDS = ['–', 'pitch', 'velocity', 'velocity gate', 'CTRL α', 'CTRL β'];
+export const GATE_KINDS = ['–', 'gate', 'trigger', 'accent', 'slide'];
+export const JACK_NAMES = ['CV 1', 'CV 2', 'CV 3', 'CV 4', 'Gate 1', 'Gate 2', 'Gate 3', 'Gate 4'];
+export const NOTE_LENS = ['1/96', '1/32t', '1/32', '1/16t', '1/16', '1/8t', '1/8', '1/4t', '1/4', '1/2t', '1/2', '1 bar t', '1 bar', '2 bars t', '2 bars', '4 bars'];
+export const CHORDS = ['no chord', 'min', 'maj', 'dim', 'aug', 'dim7', 'm7b5', 'm7', 'mMaj7', '7', '6', 'maj7', 'maj7#5',
+  '+m2', '+M2', '+m3', '+M3', '+4', '+b5', '+5', '+m6', '+M6', '+m7', '+M7'];
+export const PLAITS_CHORDS = ['OCT', '5', 'sus4', 'm', 'm7', 'm9', 'm11', '69', 'M9', 'M7', 'M'];
+export const GATE_VALUES = ['muted', 'plays', '1:2', '2:2', '1:3', '2:3', '3:3', '1:4', '2:4', '3:4', '4:4',
+  '90%', '75%', '50%', '25%', '10%', 'FILL', 'not FILL', '1st', 'not 1st', 'PRE', 'not PRE'];
+export const ENGINES = ['m303', 'zaq'];
+
+// What a machine names its senders' controls (project.c): {type, cc} -> name
+const CTL_NAMES = {
+  5: [[1, 2, 'Breath'], [1, 1, 'Mod wheel'], [1, 4, 'Foot'], [1, 5, 'Porta time'], [1, 7, 'Volume'], [1, 10, 'Pan'], [4, 0, 'Pitch bend']],
+  6: [[1, 21, 'Tone'], [1, 22, 'Presence'], [1, 23, 'Shape'], [1, 24, 'Image'], [1, 25, 'Attack'], [1, 26, 'Decay/Rel'], [1, 27, 'Movement'],
+    [1, 28, 'LFO rate'], [1, 80, 'Dynamic 1'], [1, 81, 'Dynamic 2'], [1, 91, 'FX A'], [1, 93, 'FX B'], [1, 1, 'Mod wheel'], [1, 4, 'Pedal'],
+    [1, 7, 'Volume'], [1, 10, 'Pan'], [3, 0, 'Pressure'], [4, 0, 'Pitch bend']],
+  7: [[1, 16, 'Start'], [1, 17, 'Decay'], [1, 18, 'Feedback']],
+};
+export function controlName(machine, type, cc) {
+  const hit = (CTL_NAMES[machine] || []).find(([t, n]) => t === type && (t !== 1 || n === cc));
+  return hit ? hit[2] : '';
+}
+export const isM303Engine = (machine) => machine === M.M303 || machine === M.TD3;
+
+// ---------------------------------------------------------------- space 4: the project
+
+export function readProject(b) {
+  return {
+    version: b[0], tracks: b[1], trackBytes: b[2], arrs: b[3], lines: b[4],
+    tempo: u16(b, P.TEMPO), shuffle: b[P.SHUFFLE], sync: b[P.SYNC], clockIn: b[P.CLOCK_IN], pcIn: b[P.PC_IN], pcOut: b[P.PC_OUT],
+    pcCh: b[P.PC_CH], scale: u16(b, P.SCALE), root: b[P.ROOT], reset: b[P.RESET], change: b[P.CHANGE],
+    arrLast: b[P.ARR_LAST], tempoNow: u16(b, P.TEMPO_NOW), levels: b[P.LEVELS],
+    jacks: Array.from({ length: 8 }, (_, j) => readJack(b, j)),
+  };
+}
+export const readJack = (b, j) => ({ track: b[jackAddr(j)], kind: b[jackAddr(j) + 1] });
+
+// The project's fields by name: [offset, size, min, max]
+const PROJ_FIELDS = {
+  tempo: [P.TEMPO, 2, 3000, 30000], shuffle: [P.SHUFFLE, 1, 0, 25], sync: [P.SYNC, 1, 0, 2], clockIn: [P.CLOCK_IN, 1, 0, 1],
+  pcIn: [P.PC_IN, 1, 0, 2], pcOut: [P.PC_OUT, 1, 0, 3], pcCh: [P.PC_CH, 1, 0, 15], scale: [P.SCALE, 2, 1, 0x0FFF],
+  root: [P.ROOT, 1, 0, 11], reset: [P.RESET, 1, 0, 64], change: [P.CHANGE, 1, 1, 64], levels: [P.LEVELS, 1, 0, 255],
+};
+export function setProject(b, name, v) {
+  const f = PROJ_FIELDS[name];
+  if (!f) throw new Error('no project field ' + name);
+  v = clamp(v, f[2], f[3]);
+  if (name === 'scale') v |= 1; // bit 0, the root, is always in the scale
+  if (f[1] === 2) put16(b, f[0], v);
+  else b[f[0]] = v;
+}
+// A jack's source: a track (NONE: none) and its kind (1-5 on a CV, 1-4 on a gate)
+export function setJack(b, j, track, kind) {
+  const max = j < 4 ? CV_KINDS.length - 1 : GATE_KINDS.length - 1;
+  if (track === NONE || track === undefined) {
+    b[jackAddr(j)] = NONE;
+    b[jackAddr(j) + 1] = 0;
+    return;
+  }
+  b[jackAddr(j)] = clamp(track, 0, TRACKS - 1);
+  b[jackAddr(j) + 1] = clamp(kind || 1, 1, max);
+}
+// Bits 0-3: CV 1-4 at 0-10 V; bits 4-7: Gate 1-4 at 10 V
+export const jackHigh = (b, j) => !!((b[P.LEVELS] >> j) & 1);
+export function setJackHigh(b, j, on) {
+  b[P.LEVELS] = on ? b[P.LEVELS] | (1 << j) : b[P.LEVELS] & ~(1 << j);
+}
+
+// ---------------------------------------------------------------- space 4: a track
+
+export function readTrack(b, t) {
+  const r = trackAddr(t);
+  const lo = b[r + T.CHAIN];
+  const hi = b[r + T.CHAIN + 1];
+  return {
+    machine: b[r + T.MACHINE], channel: b[r + T.CHANNEL], output: b[r + T.OUTPUT],
+    aType: b[r + T.A_TYPE], aCc: b[r + T.A_CC], bType: b[r + T.B_TYPE], bCc: b[r + T.B_CC], muted: b[r + T.MUTED],
+    chordCc: b[r + T.CHORD_CC], chordTrim: s8(b[r + T.CHORD_TRIM]), timbreCc: b[r + T.TIMBRE_CC], timbreTrim: s8(b[r + T.TIMBRE_TRIM]),
+    window: b[r + T.WINDOW], playing: b[r + T.PLAYING], chain: lo === NONE || hi === NONE ? null : [lo, hi],
+  };
+}
+// [offset, min, max]; trims are signed bytes
+const TRACK_FIELDS = {
+  machine: [T.MACHINE, 0, 7], channel: [T.CHANNEL, 0, 15], output: [T.OUTPUT, 0, 3],
+  aType: [T.A_TYPE, 0, 4], aCc: [T.A_CC, 0, 127], bType: [T.B_TYPE, 0, 4], bCc: [T.B_CC, 0, 127], muted: [T.MUTED, 0, 1],
+  chordCc: [T.CHORD_CC, 0, 127], chordTrim: [T.CHORD_TRIM, -20, 20], timbreCc: [T.TIMBRE_CC, 0, 128], timbreTrim: [T.TIMBRE_TRIM, -20, 20],
+  window: [T.WINDOW, 0, 3],
+};
+export function setTrack(b, t, name, v) {
+  const r = trackAddr(t);
+  if (name === 'chain') return setChain(b, r + T.CHAIN, r + T.CHAIN + 1, v);
+  const f = TRACK_FIELDS[name];
+  if (!f) throw new Error('no track field ' + name);
+  b[r + f[0]] = clamp(v, f[1], f[2]) & 0xFF;
+}
+// A chain: [first, last] with first < last (the firmware's rule), or null for none
+function setChain(b, at, at2, v) {
+  if (!v) {
+    b[at] = NONE;
+    b[at2] = NONE;
+    return;
+  }
+  let [lo, hi] = v.map((x) => clamp(x, 0, LINES - 1));
+  if (lo > hi) [lo, hi] = [hi, lo];
+  if (lo === hi) hi < LINES - 1 ? hi++ : lo--;
+  b[at] = lo;
+  b[at2] = hi;
+}
+
+// ---------------------------------------------------------------- space 5: an arrangement
+
+export function readArr(b, a) {
+  const r = arrAddr(a);
+  const tracks = Array.from({ length: TRACKS }, (_, t) => {
+    const lo = b[r + A.CHAIN_LO + t];
+    const hi = b[r + A.CHAIN_HI + t];
+    return {
+      sets: !!((u16(b, r + A.SET) >> t) & 1), muted: !!((u16(b, r + A.MUTES) >> t) & 1),
+      line: b[r + A.LINE + t], chain: lo === NONE || hi === NONE ? null : [lo, hi],
+    };
+  });
+  return { used: b[r + A.USED] === 1, ownTempo: b[r + A.OWN_TEMPO] === 1, tempo: u16(b, r + A.TEMPO), set: u16(b, r + A.SET), mutes: u16(b, r + A.MUTES), tracks };
+}
+export function setArr(b, a, name, v) {
+  const r = arrAddr(a);
+  switch (name) {
+    case 'used': b[r + A.USED] = v ? 1 : 0; break;
+    case 'ownTempo': b[r + A.OWN_TEMPO] = v ? 1 : 0; break;
+    case 'tempo': put16(b, r + A.TEMPO, clamp(v, 3000, 30000)); break;
+    case 'set': put16(b, r + A.SET, v & 0xFFFF); break;
+    case 'mutes': put16(b, r + A.MUTES, v & 0xFFFF); break;
+    default: throw new Error('no arrangement field ' + name);
+  }
+}
+// One track's part of an arrangement: {sets, muted, line, chain}
+export function setArrTrack(b, a, t, part) {
+  const r = arrAddr(a);
+  const bit = 1 << t;
+  if ('sets' in part) put16(b, r + A.SET, part.sets ? u16(b, r + A.SET) | bit : u16(b, r + A.SET) & ~bit);
+  if ('muted' in part) put16(b, r + A.MUTES, part.muted ? u16(b, r + A.MUTES) | bit : u16(b, r + A.MUTES) & ~bit);
+  if ('line' in part) b[r + A.LINE + t] = clamp(part.line, 0, LINES - 1);
+  if ('chain' in part) setChain(b, r + A.CHAIN_LO + t, r + A.CHAIN_HI + t, part.chain);
+}
+
+// ---------------------------------------------------------------- space 6: a line
+
+export function readHead(b) {
+  return {
+    has: b[L.HAS] === 1, unsaved: b[L.UNSAVED] === 1, engine: b[L.ENGINE], length: b[L.LENGTH], start: b[L.START], offset: b[L.OFFSET],
+    step: b[L.STEP], direction: b[L.DIRECTION], shuffle: b[L.SHUFFLE], root: b[L.ROOT], scale: u16(b, L.SCALE),
+    lanes: Math.min(b[L.LANES], MAX_LANES), filled: b[L.FILLED],
+    ids: Array.from({ length: Math.min(b[L.LANES], MAX_LANES) }, (_, k) => b[L.IDS + k]),
+  };
+}
+const LINE_FIELDS = { length: [L.LENGTH, 1, 64], start: [L.START, 0, 63], offset: [L.OFFSET, 0, 63], step: [L.STEP, 0, 9], direction: [L.DIRECTION, 0, 4], shuffle: [L.SHUFFLE, 0, 26] };
+export function setLine(b, name, v) {
+  if (name === 'root') {
+    b[L.ROOT] = v === NONE || v === null ? NONE : clamp(v, 0, 11);
+    return;
+  }
+  if (name === 'scale') {
+    put16(b, L.SCALE, v ? clamp(v, 1, 0x0FFF) | 1 : 0);
+    return;
+  }
+  const f = LINE_FIELDS[name];
+  if (!f) throw new Error('no line field ' + name);
+  b[f[0]] = clamp(v, f[1], f[2]);
+  // offset 0 ... length - 1, as the firmware keeps it
+  if (b[L.OFFSET] >= b[L.LENGTH]) b[L.OFFSET] = name === 'offset' ? b[L.LENGTH] - 1 : 0;
+}
+// lane k's 64 values, signed
+export function readLane(b, k) {
+  return Int16Array.from({ length: STEPS }, (_, i) => s16(u16(b, laneAddr(k) + 2 * i)));
+}
+export const inLoop = (h, i) => (i - h.start + STEPS) % STEPS < h.length;
+
+// ---------------------------------------------------------------- lanes, decoded for the grid
+
+export const LANE = { MUTE: 1, GATE: 2, NOTE_LEN: 3, DELAY: 4, SKIP: 5, RETRIG: 8, STEP_LEN: 9, PITCH: 16, VELO: 17, ACCENT: 18, SLIDE: 19, CHORD: 20, CTRL_A: 21, CTRL_B: 22, REC: 23 };
+const LANE_NAMES = { 1: 'MUTE', 2: 'LENGTH', 3: 'LENGTH', 4: 'DELAY', 5: 'SKIP', 8: 'RETRIG', 9: 'STEP LEN', 16: 'PITCH', 17: 'VELO', 18: 'ACCENT', 19: 'SLIDE', 20: 'CHORD', 21: 'CTRL α', 22: 'CTRL β', 23: 'REC' };
+export const laneKnown = (id) => id in LANE_NAMES;
+export function laneName(id, ctx = {}) {
+  if (id === LANE.SLIDE && ctx.engine === 1) return 'GLIDE';
+  return LANE_NAMES[id] ?? `lane ${id}`;
+}
+
+const signed = (v) => (v > 0 ? `+${v}` : String(v));
+const HALVES = ['', '½', '1', '1½', '2', '2½', '3', '3½', '4'];
+
+export function plaitsLabel(v) {
+  const k = v <= 0 ? 0 : v % 32;
+  const chord = PLAITS_CHORDS[Math.min(k, PLAITS_CHORDS.length - 1)];
+  const i = Math.min(v <= 0 ? 0 : Math.floor(v / 32), 19);
+  const inv = i % 4;
+  const oct = Math.floor(i / 4);
+  return chord + (inv ? ` inv${inv}` : '') + (oct ? (inv ? `+${oct}` : ` +${oct}oct`) : '');
+}
+export function chordLabel(v) {
+  const x = v < 0 ? 0 : v;
+  const type = (x % 32) % CHORDS.length;
+  const oct = Math.floor(x / 32);
+  return CHORDS[type] + (oct === 1 ? ' -8va' : oct === 2 ? ' +8va' : '');
+}
+// a Knights Sampler's REC: its note length + 1 (0 none) + 32 x its own delay (knights.c)
+export function recParts(v) {
+  const k = v & 31;
+  return { len: k >= 1 && k <= NOTE_LENS.length ? k - 1 : -1, delay: (v - k) / 32 };
+}
+
+// A step's value in a lane: {t: short text, title, dim (the lane's resting value), glide}.
+// ctx: {machine, engine}
+export function laneCell(id, v, ctx = {}) {
+  const knights = ctx.machine === M.KNIGHTS;
+  const plaits = ctx.machine === M.PLAITS;
+  switch (id) {
+    case LANE.MUTE: return { t: v === 0 ? '·' : v === 1 ? '●' : GATE_VALUES[v] ?? String(v), title: GATE_VALUES[v] ?? String(v), dim: v === 0 };
+    case LANE.GATE: return { t: String(v), title: `${v} ticks`, dim: v === 70 };
+    case LANE.NOTE_LEN: return { t: NOTE_LENS[v] ?? String(v), title: NOTE_LENS[v] ?? String(v), dim: v === 2 };
+    case LANE.DELAY: return { t: v ? signed(v) : '', title: `${signed(v)} ticks (120 a 16th)`, dim: !v };
+    case LANE.SKIP: return { t: v ? 'skip' : '', title: v ? 'skipped' : 'plays', dim: !v };
+    case LANE.RETRIG: return { t: v >= 2 ? `×${v}` : '', title: v >= 2 ? `${v} retrigs` : 'one', dim: v < 2 };
+    case LANE.STEP_LEN: return { t: HALVES[v] ?? String(v), title: v ? `${HALVES[v] ?? v} step` : 'a whole step', dim: !v };
+    case LANE.PITCH: {
+      const t = knights ? (v - 60 > 0 ? `+${v - 60}` : String(v - 60)) : v >= 0 && v < 128 ? noteName(v) : String(v);
+      return { t, title: knights ? `${t} semitones (${noteName(v)})` : `${t} (${v})`, dim: false };
+    }
+    case LANE.VELO: return { t: String(v), title: `velocity ${v}`, dim: v === 100 };
+    case LANE.ACCENT: return { t: v ? '●' : '', title: v ? 'accent' : 'no accent', dim: !v };
+    case LANE.SLIDE: return { t: v ? '⌒' : '', title: v ? (ctx.engine === 1 ? 'glides into the next' : 'slides into the next') : '', dim: !v, glide: !!v };
+    case LANE.CHORD: {
+      const t = plaits ? plaitsLabel(v) : v ? chordLabel(v) : '';
+      return { t, title: t || 'no chord', dim: !v };
+    }
+    case LANE.CTRL_A:
+    case LANE.CTRL_B: {
+      const glide = v >= 256;
+      const base = v & 0xFF;
+      if (base >= 128) return { t: '', title: 'off', dim: true };
+      return { t: String(base) + (glide ? '↗' : ''), title: `${base}${glide ? ', glides to the next' : ''}`, dim: false, glide };
+    }
+    case LANE.REC: {
+      if (!v) return { t: '', title: 'no record', dim: true };
+      const r = recParts(v);
+      if (r.len < 0) return { t: '', title: 'no record', dim: true };
+      return { t: NOTE_LENS[r.len] + (r.delay ? signed(r.delay) : ''), title: `records ${NOTE_LENS[r.len]}${r.delay ? `, delay ${signed(r.delay)} ticks` : ''}`, dim: false };
+    }
+    default: return { t: String(v), title: String(v), dim: false };
+  }
+}
+
+// ---------------------------------------------------------------- building lines (the demo, the mock, tests)
+
+// An empty line as the firmware reads one: nothing held, default settings, no lanes.
+export function emptyLine(unsaved = 0) {
+  const b = new Uint8Array(LINE_SIZE).fill(0xFF);
+  b.set([0, unsaved, 0, 16, 0, 0, 0, 0, 0, NONE, 0, 0, 0, 0], 0);
+  b.fill(0, L.IDS, L.IDS + MAX_LANES);
+  return b;
+}
+// Each lane's resting value (lanes.c): what a step holds that was never set.
+export const LANE_DEFAULT = { 1: 0, 2: 70, 3: 2, 16: 60, 17: 100, 21: 128, 22: 128 };
+// A line holding lanes: settings {engine, length, start, offset, step, direction, shuffle, root,
+// scale, unsaved, filled}, lanes [[id, values]] (up to 64 values each; missing steps at the lane's default).
+export function makeLine(set, lanes) {
+  const b = new Uint8Array(LINE_SIZE).fill(0xFF);
+  const length = set.length ?? 16;
+  b.set([1, set.unsaved ? 1 : 0, set.engine ?? 0, length, set.start ?? 0, set.offset ?? 0, set.step ?? 0, set.direction ?? 0, set.shuffle ?? 0, set.root ?? NONE], 0);
+  put16(b, L.SCALE, set.scale ?? 0);
+  b[L.LANES] = lanes.length;
+  b[L.FILLED] = set.filled ?? length;
+  b.fill(0, L.IDS, L.IDS + MAX_LANES);
+  lanes.slice(0, MAX_LANES).forEach(([id, values], k) => {
+    b[L.IDS + k] = id;
+    for (let i = 0; i < STEPS; i++) put16(b, laneAddr(k) + 2 * i, (values[i] ?? LANE_DEFAULT[id] ?? 0) & 0xFFFF);
+  });
+  return b;
+}

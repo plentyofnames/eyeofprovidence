@@ -8,7 +8,10 @@ import { Store, diffChunks } from '../js/store.js';
 import { Device } from '../js/device.js';
 import { MockBcr32 } from '../js/mock.js';
 import { History } from '../js/history.js';
-import { demoImage, fakeNightShiftEc4 } from '../js/demo.js';
+import { demoImage, fakeNightShiftEc4, demoSequencer } from '../js/demo.js';
+import * as Q from '../js/seq.js';
+import { SeqStore, Region } from '../js/seqstore.js';
+import { SeqUnit, freshProject, freshArrs } from '../js/seqmock.js';
 import * as I from '../js/import.js';
 import * as B from '../js/bulk.js';
 import { LiveLink } from '../js/live.js';
@@ -965,6 +968,386 @@ test('sync: a band entry with table B byte 0 past 127 is not used (as the firmwa
   assert(M.syncProblem(s, M.readCell(img, 0, 0).enc, hd), 'bit 7 set: a problem');
   img[M.syncBAddr(0, 0)] = 0x05;
   eq(M.syncProblem(M.readSync(img, 0, 0), M.readCell(img, 0, 0).enc, hd), null, '5 bands: used');
+});
+
+// ---------------------------------------------------------------- the sequencer (spaces 4-6, 0.39)
+
+const seqMock = (fw = [0, 39]) => new MockBcr32(M.blankImage(), { fw, speed: 'fast', seq: demoSequencer() });
+// every chunk starts and ends on a field's boundary, and covers only changed writable fields' bytes
+function checkAligned(space, chunks, base = 0) {
+  for (const c of chunks) {
+    const s = Q.fieldAt(space, c.addr);
+    eq(s.start, c.addr, `chunk at ${space}:0x${c.addr.toString(16)} starts a field`);
+    const e = Q.fieldAt(space, c.addr + c.data.length - 1);
+    eq(e.start + e.size, c.addr + c.data.length, `chunk at ${space}:0x${c.addr.toString(16)} ends a field`);
+    assert(c.data.length >= 1 && c.data.length <= 256, 'size');
+    eq(c.off, c.addr - base, 'off');
+  }
+}
+
+test('sequencer, space 4: the project and a track, little-endian, signed trims, round trip', () => {
+  const p = freshProject();
+  eqBytes(p.slice(0, 5), [1, 16, 32, 64, 64], 'the head');
+  Q.setProject(p, 'tempo', 12345);
+  eqBytes(p.slice(0x10, 0x12), [0x39, 0x30], 'tempo little-endian');
+  Q.setProject(p, 'tempo', 99999);
+  eq(Q.readProject(p).tempo, 30000, 'tempo clamped');
+  Q.setProject(p, 'scale', Q.SCALES[2].mask);
+  eqBytes(p.slice(0x18, 0x1A), [0xAD, 0x05], 'minor: 0x5AD');
+  Q.setProject(p, 'scale', 0x0AAA); // without its root: bit 0 added
+  eq(Q.readProject(p).scale, 0x0AAB, 'bit 0 always set');
+  Q.setJack(p, 2, 5, 3);
+  Q.setJack(p, 6, 1, 9); // a gate's kind clamped to 1-4
+  Q.setJackHigh(p, 6, true);
+  const pr = Q.readProject(p);
+  assert(pr.jacks[2].track === 5 && pr.jacks[2].kind === 3 && pr.jacks[6].kind === 4, 'jacks');
+  eq(pr.levels, 0x40, 'gate 3 at 10 V: bit 6');
+  Q.setJack(p, 2, Q.NONE);
+  eqBytes(p.slice(Q.jackAddr(2), Q.jackAddr(2) + 2), [0xFF, 0], 'no source: FF 00');
+  for (const [v, b] of [[-20, 0xEC], [20, 0x14], [-2, 0xFE], [-30, 0xEC], [0, 0]]) {
+    Q.setTrack(p, 3, 'chordTrim', v);
+    eq(p[Q.trackAddr(3) + 9], b, `trim ${v}`);
+    eq(Q.readTrack(p, 3).chordTrim, Math.max(-20, v), `trim ${v} back`);
+  }
+  Q.setTrack(p, 3, 'timbreTrim', -7);
+  eq(Q.readTrack(p, 3).timbreTrim, -7, 'TIMBRE trim');
+  Q.setTrack(p, 3, 'timbreCc', 128);
+  eq(Q.readTrack(p, 3).timbreCc, 128, 'TIMBRE CC none');
+  Q.setTrack(p, 3, 'chain', [9, 2]);
+  eqBytes(p.slice(Q.trackAddr(3) + 14, Q.trackAddr(3) + 16), [2, 9], 'chain sorted');
+  Q.setTrack(p, 3, 'chain', [7, 7]);
+  assert(Q.readTrack(p, 3).chain[0] < Q.readTrack(p, 3).chain[1], 'a chain is first < last, as the firmware takes it');
+  Q.setTrack(p, 3, 'chain', null);
+  eq(Q.readTrack(p, 3).chain, null, 'no chain: FF FF');
+  const r = rng(39);
+  for (let n = 0; n < 200; n++) {
+    const t = Math.floor(r() * 16);
+    const v = { machine: Math.floor(r() * 8), channel: Math.floor(r() * 16), output: Math.floor(r() * 4), aType: Math.floor(r() * 5), aCc: Math.floor(r() * 128),
+      bType: Math.floor(r() * 5), bCc: Math.floor(r() * 128), muted: Math.floor(r() * 2), chordCc: Math.floor(r() * 128), chordTrim: Math.floor(r() * 41) - 20,
+      timbreCc: Math.floor(r() * 129), timbreTrim: Math.floor(r() * 41) - 20, window: Math.floor(r() * 4) };
+    for (const [k, x] of Object.entries(v)) Q.setTrack(p, t, k, x);
+    const got = Q.readTrack(p, t);
+    for (const [k, x] of Object.entries(v)) eq(got[k], x, `track ${t} ${k}`);
+  }
+});
+
+test('sequencer, spaces 5 and 6: an arrangement and a line, round trip', () => {
+  const b = freshArrs();
+  const ar0 = Q.readArr(b, 7);
+  assert(!ar0.used && ar0.tracks.every((x) => x.chain === null), 'unused');
+  Q.setArr(b, 7, 'used', 1);
+  Q.setArr(b, 7, 'ownTempo', 1);
+  Q.setArr(b, 7, 'tempo', 13550);
+  eqBytes(b.slice(64 * 7 + 2, 64 * 7 + 4), [0xEE, 0x34], 'tempo little-endian');
+  Q.setArrTrack(b, 7, 15, { sets: 1, muted: 1, line: 63, chain: [16, 31] });
+  Q.setArrTrack(b, 7, 0, { sets: 1, line: 5 });
+  eqBytes(b.slice(64 * 7 + 4, 64 * 7 + 8), [0x01, 0x80, 0x00, 0x80], 'set and mute bits, little-endian');
+  const ar = Q.readArr(b, 7);
+  assert(ar.used && ar.ownTempo && ar.tempo === 13550, 'arrangement');
+  assert(ar.tracks[15].sets && ar.tracks[15].muted && ar.tracks[15].line === 63 && ar.tracks[15].chain[0] === 16 && ar.tracks[15].chain[1] === 31, 'track 16');
+  eq(b[64 * 7 + 24 + 15], 16, 'chain first at 24 + t');
+  eq(b[64 * 7 + 40 + 15], 31, 'chain last at 40 + t');
+  assert(ar.tracks[0].sets && !ar.tracks[0].muted && ar.tracks[1].sets === false, 'track 1 set, track 2 as is');
+  Q.setArrTrack(b, 7, 15, { sets: 0 });
+  eq(Q.readArr(b, 7).set, 1, 'track 16 as is again');
+
+  eq(Q.lineAddr(3, 17), 0x800 * (64 * 3 + 17));
+  eq(Q.lineName(0), 'T1-1');
+  eq(Q.lineName(17), 'T2-2');
+  eq(Q.lineName(63), 'T4-16');
+  const pitch = Array.from({ length: 64 }, (_, i) => 36 + i);
+  const delay = Array.from({ length: 64 }, (_, i) => (i % 3) - 1);
+  const l = Q.makeLine({ engine: 1, length: 24, start: 4, offset: 3, step: 5, direction: 2, shuffle: 7, root: 2, scale: 0x0A5 }, [[Q.LANE.PITCH, pitch], [Q.LANE.DELAY, delay]]);
+  const hd = Q.readHead(l);
+  assert(hd.has && hd.engine === 1 && hd.length === 24 && hd.start === 4 && hd.offset === 3 && hd.step === 5 && hd.direction === 2 && hd.shuffle === 7, 'settings');
+  assert(hd.root === 2 && hd.scale === 0x0A5 && hd.lanes === 2 && hd.ids[0] === 16 && hd.ids[1] === 4, 'root, scale, lane ids');
+  eqBytes(l.slice(0x40 + 128, 0x40 + 128 + 2), [0xFF, 0xFF], 'DELAY -1: FF FF (signed, little-endian)');
+  eqBytes(Q.readLane(l, 0), pitch, 'PITCH');
+  eqBytes(Q.readLane(l, 1), delay, 'DELAY signed');
+  assert(Q.inLoop(hd, 4) && Q.inLoop(hd, 27) && !Q.inLoop(hd, 28) && !Q.inLoop(hd, 3), 'the loop: steps 5-28');
+  Q.setLine(l, 'root', Q.NONE);
+  Q.setLine(l, 'scale', 0);
+  assert(Q.readHead(l).root === 0xFF && Q.readHead(l).scale === 0, 'the project\'s root and scale');
+  Q.setLine(l, 'offset', 20);
+  Q.setLine(l, 'length', 8);
+  eq(Q.readHead(l).offset, 0, 'offset past the length: 0, as the firmware');
+  Q.setLine(l, 'offset', 30);
+  eq(Q.readHead(l).offset, 7, 'offset at most length - 1');
+  const e = Q.emptyLine();
+  assert(!Q.readHead(e).has && Q.readHead(e).length === 16 && Q.readHead(e).root === 0xFF && Q.readHead(e).lanes === 0, 'an empty line');
+});
+
+test('sequencer: lanes decode as the unit names them', () => {
+  const c = (id, v, ctx) => Q.laneCell(id, v, ctx).t;
+  eq(c(Q.LANE.PITCH, 60), 'C3', 'MIDI 60 = C3 (put_note)');
+  eq(c(Q.LANE.PITCH, 0), 'C-2');
+  eq(c(Q.LANE.PITCH, 13), 'C#-1');
+  eq(c(Q.LANE.PITCH, 67, { machine: Q.M.KNIGHTS }), '+7', 'a Knights Sampler: semitones from C4 (60)');
+  eq(c(Q.LANE.PITCH, 55, { machine: Q.M.KNIGHTS }), '-5');
+  eq(c(Q.LANE.PITCH, 60, { machine: Q.M.KNIGHTS }), '0');
+  eq(c(Q.LANE.CHORD, 9 + 64), '7 +8va', 'Generic: type + 32 x octave');
+  eq(c(Q.LANE.CHORD, 1 + 32), 'min -8va');
+  eq(c(Q.LANE.CHORD, 4 + 32, { machine: Q.M.PLAITS }), 'm7 inv1', 'Plaits: chord + 32 x inversion');
+  eq(c(Q.LANE.CHORD, 10 + 64, { machine: Q.M.PLAITS }), 'M inv2');
+  eq(c(Q.LANE.CHORD, 3 + 32 * 4, { machine: Q.M.PLAITS }), 'm +1oct');
+  eq(c(Q.LANE.CTRL_A, 75 + 256), '75↗', 'CTRL + 256 glides');
+  assert(Q.laneCell(Q.LANE.CTRL_A, 75 + 256).glide, 'glide marked');
+  eq(c(Q.LANE.CTRL_B, 128), '', '128: off');
+  eq(c(Q.LANE.MUTE, 2), '1:2', 'a trig condition');
+  eq(c(Q.LANE.MUTE, 21), 'not PRE');
+  eq(c(Q.LANE.NOTE_LEN, 4), '1/16');
+  eq(c(Q.LANE.REC, 13), '1 bar', 'REC: length + 1');
+  eq(c(Q.LANE.REC, 13 - 64), '1 bar-2', 'REC with its own delay, -2 ticks');
+  eq(Q.recParts(5 + 32 * 3).delay, 3);
+  eq(c(Q.LANE.RETRIG, 3), '×3');
+  eq(c(Q.LANE.STEP_LEN, 3), '1½');
+  eq(Q.laneName(Q.LANE.SLIDE, { engine: 1 }), 'GLIDE');
+  eq(Q.laneName(Q.LANE.SLIDE, { engine: 0 }), 'SLIDE');
+  eq(Q.scaleName(0x0FFF), 'chromatic');
+  eq(Q.scaleName(Q.SCALES[13].mask), 'whole tone');
+  eq(Q.controlName(Q.M.KNIGHTS, 1, 16), 'Start');
+});
+
+test('sequencer: the fields byte by byte (writable, read-only, two bytes)', () => {
+  const f = (s, a) => Q.fieldAt(s, a);
+  assert(f(4, 0x11).start === 0x10 && f(4, 0x11).size === 2 && f(4, 0x11).kind === 'rw', 'tempo: 2 bytes');
+  assert(f(4, 0x19).start === 0x18 && f(4, 0x19).size === 2, 'scale: 2 bytes');
+  assert(!Q.writable(4, 0x1D) && !Q.writable(4, 0x1E) && !Q.writable(4, 0x1F) && !Q.writable(4, 0x00), 'read-only: the head, recalled, playing');
+  assert(Q.writable(4, 0x20) && !Q.writable(4, 0x21) && !Q.writable(4, 0x40), 'levels; FF bytes');
+  assert(f(4, 0x37).start === 0x36 && f(4, 0x37).size === 2, 'a jack: track and kind together');
+  const t5 = Q.trackAddr(5);
+  assert(Q.writable(4, t5) && Q.writable(4, t5 + 12) && !Q.writable(4, t5 + 13) && !Q.writable(4, t5 + 16), 'a track: 0-12, the chain; not the line playing');
+  assert(f(4, t5 + 15).start === t5 + 14 && f(4, t5 + 15).size === 2, 'a track\'s chain: 2 bytes');
+  assert(f(5, 64 * 9 + 3).start === 64 * 9 + 2 && f(5, 64 * 9 + 7).start === 64 * 9 + 6, 'tempo, set, mutes: 2 bytes');
+  assert(Q.writable(5, 64 * 9 + 55) && !Q.writable(5, 64 * 9 + 56), 'arrangement bytes 56-63: FF');
+  const l = Q.lineAddr(2, 9);
+  assert(!Q.writable(6, l) && !Q.writable(6, l + 2) && Q.writable(6, l + 3) && Q.writable(6, l + 11) && !Q.writable(6, l + 12) && !Q.writable(6, l + 0x10), 'a line: bytes 3-11');
+  assert(f(6, l + 11).start === l + 10 && f(6, l + 11).size === 2, 'a line\'s scale: 2 bytes');
+  eq(f(6, l + 0x40).kind, 'lane', 'the lanes');
+});
+
+test('sequencer: Send writes only the changed fields, two-byte fields whole and never split', () => {
+  // space 4
+  const p = freshProject();
+  const p0 = Uint8Array.from(p);
+  Q.setProject(p, 'tempo', 12001); // only the low byte changes
+  Q.setTrack(p, 2, 'muted', 1);
+  Q.setTrack(p, 2, 'chordTrim', -3); // byte 9; byte 8 unchanged
+  p[Q.jackAddr(3) + 1] = 2; // a jack's kind alone
+  p[Q.P.ARR_LAST] = 4; // read-only: never written
+  let ch = Q.seqChunks(4, p, p0);
+  checkAligned(4, ch);
+  eq(JSON.stringify(ch.map((c) => [c.addr, c.data.length])), JSON.stringify([[0x10, 2], [Q.jackAddr(3), 2], [Q.trackAddr(2) + 7, 1], [Q.trackAddr(2) + 9, 1]]), 'space 4 chunks');
+  eqBytes(ch[0].data, [0xE1, 0x2E], 'the tempo whole');
+  eq(Q.changedBytes(4, p, p0), 6, 'changed bytes');
+  // a run longer than a message is cut between fields only
+  const q = Uint8Array.from(p0);
+  Q.setProject(q, 'tempo', 15000);
+  for (const [k, v] of [['shuffle', 3], ['sync', 1], ['clockIn', 1], ['pcIn', 1], ['pcOut', 2], ['pcCh', 5], ['scale', 0x0AB], ['root', 4]]) Q.setProject(q, k, v);
+  for (const max of [2, 3, 5, 7]) {
+    ch = Q.seqChunks(4, q, p0, { max });
+    checkAligned(4, ch);
+    assert(ch.every((c) => c.data.length <= max), `max ${max}`);
+    eq(ch.reduce((n, c) => n + c.data.length, 0), 11, `all 11 bytes (max ${max})`);
+  }
+  // space 5
+  const a = freshArrs();
+  Q.setArr(a, 3, 'used', 1);
+  Q.setArr(a, 3, 'set', 0xFFFF);
+  const a0 = Uint8Array.from(a);
+  Q.setArrTrack(a, 3, 9, { sets: 0 }); // the high byte of the set bits
+  ch = Q.seqChunks(5, a, a0);
+  eq(JSON.stringify(ch.map((c) => [c.addr, c.data.length])), JSON.stringify([[64 * 3 + 4, 2]]), 'set bits: both bytes');
+  Q.setArrTrack(a, 3, 2, { chain: [4, 6] }); // first and last both change: one message
+  ch = Q.seqChunks(5, a, a0);
+  checkAligned(5, ch);
+  const pair = ch.find((c) => c.addr === 64 * 3 + 24 + 2);
+  assert(pair && pair.data.length === 17 && pair.data[0] === 4 && pair.data[16] === 6, 'the chain\'s first and last in one WRITE');
+  const a1 = Uint8Array.from(a);
+  Q.setArrTrack(a, 3, 2, { chain: [4, 9] }); // only the last
+  ch = Q.seqChunks(5, a, a1);
+  eq(JSON.stringify(ch.map((c) => [c.addr, c.data.length])), JSON.stringify([[64 * 3 + 40 + 2, 1]]), 'only the last: one byte');
+  // space 6: a line's region at its base
+  const base = Q.lineAddr(5, 33);
+  const l = Q.makeLine({ engine: 0, length: 16 }, [[Q.LANE.PITCH, []]]);
+  const l0 = Uint8Array.from(l);
+  Q.setLine(l, 'scale', 0x801);
+  Q.setLine(l, 'direction', 3);
+  l[0x40] ^= 1; // a lane: never written
+  l[Q.L.UNSAVED] = 1; // read-only
+  ch = Q.seqChunks(6, l, l0, { base });
+  checkAligned(6, ch, base);
+  eq(JSON.stringify(ch.map((c) => [c.addr - base, c.data.length])), JSON.stringify([[7, 1], [10, 2]]), 'space 6 chunks');
+  eqBytes(ch[1].data, [0x01, 0x08], 'the scale whole, little-endian');
+});
+
+test('sequencer: reads against the mock (0.39): the project, the arrangements, a track\'s line heads, a line', async () => {
+  const mock = seqMock();
+  const dev = connect(mock);
+  const id = await dev.identify();
+  assert(id.fwMinor === 39 && Q.seqSupported(id), '0.39');
+  let steps = 0;
+  const proj = await dev.readRange(4, 0, Q.PROJ_SIZE, () => steps++);
+  eq(steps, 3, 'the project: 3 READs');
+  eqBytes(proj, mock.seq.proj, 'the project');
+  const pr = Q.readProject(proj);
+  assert(pr.tempo === 12400 && pr.arrLast === 0 && pr.tempoNow === 12400 && Q.scaleName(pr.scale) === 'minor' && pr.root === 9, 'demo project');
+  assert(Q.readTrack(proj, 0).machine === Q.M.M303 && Q.readTrack(proj, 2).machine === Q.M.KNIGHTS && Q.readTrack(proj, 5).machine === Q.M.OFF, 'machines');
+  eq(Q.readTrack(proj, 3).chordTrim, -2, 'Plaits Chords trim, signed');
+  steps = 0;
+  const arrs = await dev.readRange(5, 0, Q.ARRS_SIZE, () => steps++);
+  eq(steps, 16, 'the arrangements: 16 READs');
+  assert(Q.readArr(arrs, 1).ownTempo && Q.readArr(arrs, 1).tempo === 12800 && !Q.readArr(arrs, 3).used, 'arrangements');
+  const st = new SeqStore();
+  st.proj.fromDevice(0, proj);
+  st.arrs.fromDevice(0, arrs);
+  const before = mock.stats.reads;
+  for (let n = 0; n < Q.LINES; n++) {
+    const r = st.line(0, n);
+    r.fromDevice(0, await dev.read(Q.lineAddr(0, n), Q.HEAD_SIZE, Q.SP.LINES));
+    r.head = true;
+  }
+  eq(mock.stats.reads - before, 64, 'a track\'s heads: 64 READs of 0x40');
+  eqBytes(Array.from({ length: 5 }, (_, n) => Q.readHead(st.peek(0, n).img).has), [1, 1, 1, 0, 0].map(Boolean), 'T1-1 to T1-3 hold something');
+  assert(Q.readHead(st.peek(0, 1).img).unsaved && !Q.readHead(st.peek(0, 0).img).unsaved, 'T1-2 unsaved');
+  const hd = Q.readHead(st.peek(0, 0).img);
+  steps = 0;
+  const lanes = await dev.readRange(6, Q.lineAddr(0, 0) + Q.LANES_AT, Q.LANE_SIZE * hd.lanes, () => steps++);
+  eq(steps, Math.ceil(hd.lanes / 2), 'two lanes a READ');
+  st.peek(0, 0).fromDevice(Q.LANES_AT, lanes);
+  const k = hd.ids.indexOf(Q.LANE.PITCH);
+  eqBytes(Q.readLane(st.peek(0, 0).img, k).slice(0, 4), [45, 45, 57, 45], 'the acid line\'s pitches');
+  const empty = await dev.read(Q.lineAddr(9, 0), Q.HEAD_SIZE, Q.SP.LINES);
+  assert(!Q.readHead(empty).has && Q.readHead(empty).root === 0xFF, 'an empty line reads as one');
+  await throws(() => dev.read(Q.LINE_SIZE * 1024 - 4, 8, Q.SP.LINES), /code 2|range/, 'past the last line: 7F 10 02');
+  assert(!mock.syncOff, 'reads of the sequencer leave the FH-2 sync on');
+  dev.close();
+});
+
+test('sequencer: WRITE as the firmware takes it (lanes and empty lines refused; read-only, out of range and half fields ignored; 37)', async () => {
+  const mock = seqMock();
+  const dev = connect(mock);
+  const seen = [];
+  dev.addEventListener('seq', (e) => seen.push(e.detail.counter));
+  const e1 = await throws(() => dev.write(Q.lineAddr(0, 0) + 0x40, [1, 2], Q.SP.LINES), /bad range/, 'a lane');
+  eq(e1.status, 1, 'status 1');
+  await throws(() => dev.write(Q.lineAddr(0, 0) + 0x3E, [1, 2, 3, 4], Q.SP.LINES), /bad range/, 'into the lanes from the head');
+  await throws(() => dev.write(Q.lineAddr(0, 5) + 3, [8], Q.SP.LINES), /bad range/, 'an empty line\'s settings');
+  await throws(() => dev.write(Q.SIZE[4] - 1, [0, 0], Q.SP.PROJECT), /past space 4/, 'past the project: not sent');
+  const p0 = Uint8Array.from(mock.seq.proj);
+  await dev.write(Q.P.ARR_LAST, [5], Q.SP.PROJECT); // read-only
+  await dev.write(Q.P.SHUFFLE, [40], Q.SP.PROJECT); // out of range
+  await dev.write(Q.P.TEMPO, [0x10], Q.SP.PROJECT); // half the tempo
+  await dev.write(Q.P.SCALE, [0xAA, 0x0A], Q.SP.PROJECT); // no root in it
+  eqBytes(mock.seq.proj, p0, 'nothing taken');
+  await dev.write(Q.trackAddr(1) + 9, [0xEC], Q.SP.PROJECT);
+  eq(Q.readTrack(mock.seq.proj, 1).chordTrim, -20, 'a trim of -20 taken');
+  await dev.write(Q.trackAddr(4), [Q.M.KNIGHTS], Q.SP.PROJECT);
+  const k = Q.readTrack(mock.seq.proj, 4);
+  assert(k.machine === Q.M.KNIGHTS && k.aCc === 16 && k.bCc === 17, 'a Knights Sampler: Start and Decay on its senders');
+  await dev.write(Q.trackAddr(4) + 14, [5], Q.SP.PROJECT); // the chain's first alone, its last FF: not a chain
+  eq(Q.readTrack(mock.seq.proj, 4).chain, null, 'half a chain ignored');
+  await dev.write(Q.arrAddr(10) + 8 + 2, [7], Q.SP.ARRS);
+  let ar = Q.readArr(mock.seq.arrs, 10);
+  assert(ar.used && ar.set === 0xFFFF && ar.tracks[2].line === 7 && ar.tempo === 12400 && !ar.ownTempo, 'a write makes an unused one used: every track, the project\'s tempo');
+  await dev.write(Q.arrAddr(10), [0], Q.SP.ARRS);
+  ar = Q.readArr(mock.seq.arrs, 10);
+  assert(!ar.used && ar.tracks[2].line === 0, 'used 0 clears it');
+  await dev.write(Q.lineAddr(0, 2) + 3, [40, 2, 50], Q.SP.LINES);
+  const hd = Q.readHead(mock.seq.lineBytes(Q.lineIndex(0, 2)));
+  assert(hd.length === 40 && hd.start === 2 && hd.offset === 0 && hd.unsaved, 'a line: length and start taken, offset past the length 0, unsaved');
+  await until(() => seen.length >= 1);
+  assert(seen.length >= 1 && seen.every((c) => c >= 0 && c < 128), '37 counter after the WRITEs');
+  assert(!mock.syncOff, 'the sequencer\'s WRITEs leave the FH-2 sync on');
+  dev.close();
+});
+
+test('sequencer: Send against the mock, then read back; Read keeps edits field by field', async () => {
+  const mock = seqMock();
+  const dev = connect(mock);
+  const st = new SeqStore();
+  st.proj.fromDevice(0, await dev.readRange(4, 0, Q.PROJ_SIZE));
+  st.arrs.fromDevice(0, await dev.readRange(5, 0, Q.ARRS_SIZE));
+  const line = st.line(1, 0);
+  line.fromDevice(0, await dev.read(Q.lineAddr(1, 0), Q.HEAD_SIZE, Q.SP.LINES));
+  Q.setProject(st.proj.img, 'tempo', 13000);
+  Q.setTrack(st.proj.img, 5, 'machine', Q.M.GENERIC);
+  Q.setTrack(st.proj.img, 5, 'chordTrim', -4);
+  Q.setArr(st.arrs.img, 2, 'ownTempo', 1);
+  Q.setArr(st.arrs.img, 2, 'tempo', 9000);
+  Q.setArrTrack(st.arrs.img, 2, 4, { sets: 1, line: 12, chain: [12, 14] });
+  Q.setLine(line.img, 'length', 12);
+  Q.setLine(line.img, 'scale', Q.SCALES[5].mask);
+  eq(st.summary(), 'project, 1 track, 1 line, 1 arrangement', 'summary');
+  const chunks = st.chunks();
+  for (const c of chunks) checkAligned(c.space, [c], c.region.base);
+  const writes = mock.stats.writes;
+  for (const c of chunks) {
+    await dev.write(c.addr, c.data, c.space);
+    c.region.written(c.off, c.data);
+  }
+  eq(mock.stats.writes - writes, chunks.length, 'one WRITE a chunk');
+  eq(st.dirtyBytes(), 0, 'nothing left to send');
+  st.proj.fromDevice(0, await dev.readRange(4, 0, Q.PROJ_SIZE));
+  st.arrs.fromDevice(0, await dev.readRange(5, 0, Q.ARRS_SIZE));
+  line.fromDevice(0, await dev.read(Q.lineAddr(1, 0), Q.HEAD_SIZE, Q.SP.LINES));
+  eqBytes(st.proj.img, mock.seq.proj, 'the project as sent');
+  eqBytes(st.arrs.img, mock.seq.arrs, 'the arrangements as sent');
+  const ar = Q.readArr(mock.seq.arrs, 2);
+  assert(ar.ownTempo && ar.tempo === 9000 && ar.tracks[4].sets && ar.tracks[4].line === 12 && ar.tracks[4].chain[1] === 14, 'arrangement 3 on the unit');
+  assert(Q.readHead(mock.seq.lineBytes(Q.lineIndex(1, 0))).length === 12 && Q.readTrack(mock.seq.proj, 0).playing === 0, 'the line on the unit');
+  // the unit changes the shuffle and the tempo while the editor has its own tempo: the edit stays
+  Q.setProject(st.proj.img, 'tempo', 14000);
+  mock.seq.proj[Q.P.SHUFFLE] = 9;
+  Q.put16(mock.seq.proj, Q.P.TEMPO, 11000);
+  const kept = st.proj.fromDevice(0, await dev.readRange(4, 0, Q.PROJ_SIZE));
+  assert(kept === 2 && Q.readProject(st.proj.img).tempo === 14000 && Q.readProject(st.proj.img).shuffle === 9, 'the tempo edit kept, the shuffle taken');
+  eq(Q.readProject(st.proj.dev).tempo, 11000, 'the baseline is the unit\'s');
+  st.revertAll();
+  eq(Q.readProject(st.proj.img).tempo, 11000, 'Discard: the unit\'s');
+  dev.close();
+});
+
+test('sequencer: undo covers its edits beside the cells (History regions)', () => {
+  const img = M.blankImage();
+  const st = new SeqStore();
+  st.proj.fromDevice(0, freshProject());
+  const l = st.line(2, 3);
+  l.fromDevice(0, Q.makeLine({ length: 16 }, []).slice(0, Q.HEAD_SIZE));
+  const hist = new History(img, { regions: () => st.regions() });
+  hist.record(() => Q.setTrack(st.proj.img, 7, 'channel', 9));
+  hist.record(() => Q.setLine(l.img, 'length', 5));
+  hist.record(() => M.setName(img, 0, 0, 'ABC'));
+  eq(M.cellName(img, 0, 0), 'ABC');
+  hist.undo();
+  hist.undo();
+  eq(Q.readHead(l.img).length, 16, 'the line\'s length back');
+  const step = hist.undo();
+  eq(Q.readTrack(st.proj.img, 7).channel, 7, 'the channel back');
+  const where = SeqStore.locate(step.changes.keys().next().value);
+  assert(where.space === 4 && where.t === 7, 'the step points at track 8');
+  hist.redo();
+  hist.redo();
+  assert(Q.readTrack(st.proj.img, 7).channel === 9 && Q.readHead(l.img).length === 5, 'redone');
+  const w2 = SeqStore.locate([...hist.done[1].changes.keys()][0]);
+  assert(w2.space === 6 && w2.t === 2 && w2.n === 3, 'a line step points at T1-4 of track 3');
+  eq(st.dirtyBytes(), 2, 'two bytes to send');
+});
+
+test('sequencer: the 0.39 gate', async () => {
+  assert(!Q.seqSupported({ fwMajor: 0, fwMinor: 38 }) && Q.seqSupported({ fwMajor: 0, fwMinor: 39 }) && Q.seqSupported({ fwMajor: 1, fwMinor: 0 }), 'IDENTIFY');
+  const old = seqMock([0, 38]);
+  eq(old.seq, null, 'a 0.38 unit has no sequencer spaces');
+  const dev = connect(old);
+  const e = await throws(() => dev.read(0, 64, Q.SP.PROJECT), /bad range/, 'READ 4 before 0.39: 7F 10 02');
+  assert(e.cmd === 0x10 && e.code === 2, '7F 10 02');
+  await throws(() => dev.write(0x10, [1, 2], Q.SP.PROJECT), /bad range/, 'WRITE 4 before 0.39: status 1');
+  dev.close();
+  const unit = SeqUnit.fromJSON(JSON.parse(JSON.stringify(demoSequencer().toJSON())));
+  eqBytes(unit.proj, demoSequencer().proj, 'the demo kept in the browser comes back');
+  eq(unit.lines.size, demoSequencer().lines.size, 'its lines');
+  const r = new Region(5, 64);
+  eq(r.dirtyBytes(), 0, 'nothing to send before a read');
 });
 
 // load(path) returns a file's bytes, or null (for optional local files; none needed now).

@@ -23,6 +23,7 @@ export const CMD = {
   EVENT: 0x31, // M0's raw key and knob events: ignored
   TOUCH: 0x33,
   TRACKS: 0x35, // the tracks (space 3) changed: 35 counter (firmware 0.29 on)
+  SEQ: 0x37, // the sequencer (spaces 4-6) changed on the unit: 37 counter (0.39 on)
   ERROR: 0x7F,
 };
 
@@ -37,7 +38,9 @@ export const ERR = {
 };
 export const ERR_STORE = 4;
 
-export const SPACE = { INTERNAL: 0, FLASH: 1, CONTROLLER: 2, TRACKS: 3 };
+export const SPACE = { INTERNAL: 0, FLASH: 1, CONTROLLER: 2, TRACKS: 3, PROJECT: 4, ARRS: 5, LINES: 6 };
+// The bytes a space holds, for the ones a host writes: the controller and the sequencer (0.39 on)
+export const SPACE_SIZE = { 2: 4096, 4: 0x300, 5: 4096, 6: 16 * 64 * 0x800 };
 export const TRACKS_LEN = 272; // space 3: a 16-byte head, 16 bytes a track (docs/controller-protocol.md)
 
 // WRITE's reply status (13 space addr status).
@@ -167,6 +170,7 @@ export const device = {
   state: (mode, page) => frame(CMD.STATE, [mode & 0x7F, page & 0x7F]),
   touch: (kind, index, page) => frame(CMD.TOUCH, [kind & 0x7F, index & 0x7F, page & 0x7F]),
   tracks: (counter) => frame(CMD.TRACKS, [counter & 0x7F]),
+  seq: (counter) => frame(CMD.SEQ, [counter & 0x7F]),
   error: (cmd, code) => frame(CMD.ERROR, [cmd & 0x7F, code & 0x7F]),
 };
 
@@ -207,6 +211,9 @@ export function decodeReply(msg) {
     case CMD.TRACKS:
       if (body.length < 1) return bad('short TRACKS');
       return { type: 'tracks', counter: body[0] };
+    case CMD.SEQ:
+      if (body.length < 1) return bad('short SEQ');
+      return { type: 'seq', counter: body[0] };
     case CMD.EVENT:
       return { type: 'event', body };
     case CMD.ERROR:
@@ -288,6 +295,8 @@ export function describeReply(r) {
       return `TOUCH ${['turn', 'push', 'key'][r.kind] ?? 'kind ' + r.kind} ${r.index + 1} (page ${r.page + 1})`;
     case 'tracks':
       return `TRACKS changed (${r.counter})`;
+    case 'seq':
+      return `SEQUENCER changed (${r.counter})`;
     case 'event':
       return 'EVENT (raw)';
     case 'error':

@@ -7,6 +7,8 @@
 import * as E from './ec4/model.js';
 import * as M from './model.js';
 import { applyImport, EC4, EC4_SETUP } from './import.js';
+import * as Q from './seq.js';
+import { SeqUnit, freshProject, freshArrs } from './seqmock.js';
 
 const CH = 15; // Night Shift's pages channel: 16
 const DEAD = { type: E.T.CCR1, channel: CH, number: 119, mode: 3, scale: 0, lower: 0, upper: 127, name: '    ' };
@@ -137,4 +139,82 @@ export function demoImage() {
     }
   }
   return img;
+}
+
+// ---------------------------------------------------------------- the demo's sequencer (spaces 4-6)
+
+// A small project for the demo BCR32 (0.39): an M303 acid line with slides and accents on track 1
+// (three lines, a chain over the first two), a Generic chord line on track 2, a Knights Sampler on
+// track 3 recording on its first step, Plaits Chords on track 4 (muted), tracks 5-16 off as a
+// fresh unit has them; three arrangements; the jacks on tracks 1 and 3.
+export function demoSequencer() {
+  const p = freshProject();
+  Q.setProject(p, 'tempo', 12400);
+  Q.setProject(p, 'shuffle', 4);
+  Q.setProject(p, 'pcIn', 2);
+  Q.setProject(p, 'pcCh', 9);
+  Q.setProject(p, 'scale', Q.SCALES[2].mask); // minor
+  Q.setProject(p, 'root', 9); // A
+  Q.setProject(p, 'reset', 64);
+  Q.setJack(p, 0, 0, 1); // CV 1: track 1's pitch, 0-10 V
+  Q.setJack(p, 1, 0, 4); // CV 2: its CTRL α
+  Q.setJack(p, 2, 2, 3); // CV 3: track 3's velocity gate
+  Q.setJack(p, 4, 0, 1); // Gate 1: track 1's gate
+  Q.setJack(p, 5, 0, 4); // Gate 2: its slide
+  Q.setJack(p, 6, 2, 3); // Gate 3: track 3's record
+  Q.setJackHigh(p, 0, true);
+  const track = (t, fields) => Object.entries(fields).forEach(([k, v]) => Q.setTrack(p, t, k, v));
+  track(0, { machine: Q.M.M303, chain: [0, 1] });
+  track(1, { machine: Q.M.GENERIC, output: 1, aType: 1, aCc: 1, bType: 0 });
+  track(2, { machine: Q.M.KNIGHTS, aCc: 16, bCc: 17 });
+  track(3, { machine: Q.M.PLAITS, aType: 0, bType: 0, chordTrim: -2, timbreTrim: 3, muted: 1 });
+
+  const L = Q.LANE;
+  const lines = new Map();
+  const put = (t, n, set, lanes) => lines.set(Q.lineIndex(t, n), Q.makeLine(set, lanes));
+  const on = (steps, n = 16) => Array.from({ length: n }, (_, i) => (steps.includes(i) ? 1 : 0));
+  // track 1, the M303: A minor, slides into the next note, accents on the downbeats
+  const acid = [45, 45, 57, 45, 48, 45, 55, 52, 45, 57, 45, 50, 52, 45, 60, 55];
+  const plays = acid.map((_, i) => (i === 3 || i === 9 ? 0 : 1));
+  const accent = on([0, 4, 7, 8, 12, 14]);
+  const slide = on([1, 5, 10, 13]);
+  const gate = acid.map((_, i) => (slide[i] ? 119 : i % 4 === 2 ? 40 : 70));
+  const cutoff = acid.map((_, i) => 40 + 5 * i + (i === 7 ? 256 : 0)); // step 8 glides
+  put(0, 0, { engine: 0 }, [[L.MUTE, plays], [L.GATE, gate], [L.PITCH, acid], [L.ACCENT, accent], [L.SLIDE, slide], [L.CTRL_A, cutoff]]);
+  put(0, 1, { engine: 0, unsaved: 1 }, [[L.MUTE, plays.map((x, i) => (i === 3 ? 1 : x))], [L.GATE, gate], [L.PITCH, acid.map((x, i) => (i >= 8 ? x + 5 : x))],
+    [L.ACCENT, accent.map((x, i) => (i === 2 ? 1 : x))], [L.SLIDE, on([1, 6, 10, 11])], [L.CTRL_A, cutoff]]);
+  const long = [...acid, ...acid.map((x, i) => (i % 2 ? x + 12 : x))];
+  put(0, 2, { engine: 0, length: 32, direction: 4 }, [[L.MUTE, [...plays, ...plays]], [L.GATE, [...gate, ...gate]], [L.PITCH, long],
+    [L.ACCENT, [...accent, ...accent.map((x) => 1 - x)]], [L.SLIDE, [...slide, ...on([3, 7, 11, 15])]]]);
+  // track 2, Generic: four chords a bar, a stab line on T1-2
+  const chordAt = { 0: [57, 7, 96], 4: [53, 11, 80], 8: [60, 2, 90], 12: [55, 9 + 64, 100] }; // Am7, Fmaj7, C, G7 +8va
+  const at = (k, d) => Array.from({ length: 16 }, (_, i) => (chordAt[i] ? chordAt[i][k] : d));
+  put(1, 0, { engine: 1 }, [[L.MUTE, on([0, 4, 8, 12])], [L.NOTE_LEN, at(0, 2).map((_, i) => (chordAt[i] ? 8 : 2))], [L.PITCH, at(0, 60)], [L.VELO, at(2, 100)], [L.CHORD, at(1, 0)]]);
+  put(1, 1, { engine: 1, length: 8, shuffle: 9 }, [[L.MUTE, on([1, 3, 6], 8)], [L.NOTE_LEN, new Array(8).fill(4)], [L.PITCH, [57, 57, 57, 60, 57, 57, 64, 57]], [L.VELO, new Array(8).fill(110)], [L.CHORD, new Array(8).fill(1)]]);
+  // track 3, the Knights Sampler: records a bar on step 1, plays slices of it
+  const kn = { 0: [60, 100, 0], 3: [67, 80, 32], 6: [55, 90, 64], 8: [72, 127, 96], 11: [60, 70, 48 + 256], 14: [63, 100, 112] };
+  const k3 = (k, d) => Array.from({ length: 16 }, (_, i) => (kn[i] ? kn[i][k] : d));
+  put(2, 0, { engine: 1 }, [[L.MUTE, on(Object.keys(kn).map(Number))], [L.NOTE_LEN, new Array(16).fill(4)], [L.PITCH, k3(0, 60)], [L.VELO, k3(1, 100)],
+    [L.REC, on([0]).map((x) => (x ? 12 + 1 : 0))], [L.CTRL_A, k3(2, 128)], [L.DELAY, on([0]).map((x) => (x ? -3 : 0))]]);
+  // track 4, Plaits Chords: m, m7 inv1, M7, M inv2
+  const pc = { 0: [57, 3], 4: [57, 4 + 32], 8: [53, 9], 12: [55, 10 + 64] };
+  const p4 = (k, d) => Array.from({ length: 16 }, (_, i) => (pc[i] ? pc[i][k] : d));
+  put(3, 0, { engine: 1 }, [[L.MUTE, on([0, 4, 8, 12])], [L.NOTE_LEN, new Array(16).fill(8)], [L.PITCH, p4(0, 60)], [L.CHORD, p4(1, 0)]]);
+
+  const arrs = freshArrs();
+  const arr = (a, f, parts) => {
+    Q.setArr(arrs, a, 'used', 1);
+    Q.setArr(arrs, a, 'ownTempo', f.tempo ? 1 : 0);
+    Q.setArr(arrs, a, 'tempo', f.tempo ?? 12400);
+    Q.setArr(arrs, a, 'set', 0);
+    Q.setArr(arrs, a, 'mutes', 0);
+    parts.forEach((x, t) => x && Q.setArrTrack(arrs, a, t, { sets: 1, ...x }));
+  };
+  arr(0, {}, [{ line: 0, chain: [0, 1] }, { line: 0 }, { line: 0 }, { line: 0, muted: 1 }]);
+  arr(1, { tempo: 12800 }, [{ line: 2 }, { line: 1 }, { line: 0, muted: 1 }]);
+  arr(2, {}, [{ line: 1 }]);
+  p[Q.P.ARR_LAST] = 0;
+  const unit = new SeqUnit({ proj: p, arrs, lines });
+  unit._tempoNow();
+  return unit;
 }

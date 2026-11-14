@@ -1,0 +1,299 @@
+// The demo BCR32's sequencer as spaces 4-6 (0.39 on), on byte images: what READ gives and what a
+// WRITE takes, by the firmware's rules (fw/surface/seqspace.c): a field taken only when the WRITE
+// covers it whole, a read-only field or a value out of range ignored; a CTRL sender's type and CC,
+// a TIMBRE CC and trim, a chain's first and last each taken as a pair; a write to an unused
+// arrangement makes it used, byte 0 written 0 clears it; a line's lanes and an empty line's
+// settings refuse a WRITE (status 1). Each WRITE taken counts as a change (37). Plus the "hardware":
+// recalling an arrangement, a track going on to its next line.
+
+import * as Q from './seq.js';
+
+const NONE = Q.NONE;
+
+export function freshProject() {
+  const b = new Uint8Array(Q.PROJ_SIZE).fill(0xFF);
+  b.set([1, Q.TRACKS, Q.TRACK_SIZE, Q.ARRS, Q.LINES], 0);
+  Q.put16(b, Q.P.TEMPO, 12000);
+  b.set([0, 0, 0, 0, 0, 0], Q.P.SHUFFLE); // shuffle, sync, clock in, PC in, PC out, PC channel
+  Q.put16(b, Q.P.SCALE, 0x0FFF);
+  b.set([0, 0, 16, NONE], Q.P.ROOT); // root, reset, change, the arrangement recalled last
+  Q.put16(b, Q.P.TEMPO_NOW, 12000);
+  b[Q.P.LEVELS] = 0;
+  for (let j = 0; j < 8; j++) b.set([NONE, 0], Q.jackAddr(j));
+  // a fresh unit's tracks: track n on channel n, off, USB, CC 74 and 71, chord CC 20, TIMBRE CC 21, 1 s
+  for (let t = 0; t < Q.TRACKS; t++) b.set([Q.M.OFF, t, 0, 1, 74, 1, 71, 0, 20, 0, 21, 0, 2, 0, NONE, NONE], Q.trackAddr(t));
+  return b;
+}
+export function unusedArr(b, a) {
+  const r = Q.arrAddr(a);
+  b.fill(0, r, r + 56);
+  b.fill(NONE, r + Q.A.CHAIN_LO, r + 56);
+  b.fill(NONE, r + 56, r + Q.ARR_SIZE);
+}
+export function freshArrs() {
+  const b = new Uint8Array(Q.ARRS_SIZE);
+  for (let a = 0; a < Q.ARRS; a++) unusedArr(b, a);
+  return b;
+}
+
+const covers = (addr, len, off, size = 1) => off >= addr && off + size <= addr + len;
+const chainOk = (lo, hi) => (lo === NONE && hi === NONE) || (lo < hi && hi < Q.LINES);
+// a machine's own controls, the first two on CTRL α / β when it is chosen (project_controls)
+const OWN_CTLS = { 5: [[1, 2], [1, 1]], 6: [[1, 21], [1, 22]], 7: [[1, 16], [1, 17]] };
+
+export class SeqUnit {
+  constructor({ proj = freshProject(), arrs = freshArrs(), lines = new Map() } = {}) {
+    this.proj = proj;
+    this.arrs = arrs;
+    this.lines = lines; // line index -> 0x800 bytes, for the lines that hold something
+    this.counter = 0;
+    this.onChange = null; // the mock: 37 counter to the host
+  }
+
+  // ---- READ
+  read(space, addr, len) {
+    const size = Q.SIZE[space];
+    if (!size || addr >= size || len > size - addr) return null;
+    if (space === Q.SP.PROJECT) return this.proj.slice(addr, addr + len);
+    if (space === Q.SP.ARRS) return this.arrs.slice(addr, addr + len);
+    const out = new Uint8Array(len);
+    for (let k = 0; k < len; k++) {
+      const a = addr + k;
+      out[k] = this.lineBytes(Math.floor(a / Q.LINE_SIZE))[a % Q.LINE_SIZE];
+    }
+    return out;
+  }
+  lineBytes(i) {
+    return this.lines.get(i) ?? (this._empty ??= Q.emptyLine());
+  }
+
+  // ---- WRITE: the status (0 taken, 1 bad range or a part that can't be written)
+  write(space, addr, data) {
+    const size = Q.SIZE[space];
+    const len = data.length;
+    if (!size || !len || addr >= size || len > size - addr) return 1;
+    if (space === Q.SP.LINES) {
+      const i = Math.floor(addr / Q.LINE_SIZE);
+      const at = i * Q.LINE_SIZE;
+      const l = this.lines.get(i);
+      if (addr + len > at + Q.LANES_AT || !l) return 1; // the lanes, another line, or an empty one
+      this._writeLine(l, addr - at, data);
+    } else if (space === Q.SP.PROJECT) this._writeProject(addr, data);
+    else {
+      for (let a = Math.floor(addr / Q.ARR_SIZE); a < Q.ARRS && a * Q.ARR_SIZE < addr + len; a++) this._writeArr(a, addr, data);
+    }
+    this.changed();
+    return 0;
+  }
+
+  changed() {
+    this.counter = (this.counter + 1) & 0x7F;
+    this.onChange?.(this.counter);
+  }
+
+  _writeProject(addr, src) {
+    const len = src.length;
+    const p = this.proj;
+    const at = (off) => src[off - addr];
+    const u16at = (off) => at(off) | (at(off + 1) << 8);
+    const byte = (off, ok) => {
+      if (covers(addr, len, off) && ok(at(off))) p[off] = at(off);
+    };
+    if (covers(addr, len, Q.P.TEMPO, 2)) {
+      const v = u16at(Q.P.TEMPO);
+      if (v >= 3000 && v <= 30000) Q.put16(p, Q.P.TEMPO, v);
+    }
+    byte(Q.P.SHUFFLE, (v) => v <= 25);
+    byte(Q.P.SYNC, (v) => v < 3);
+    byte(Q.P.CLOCK_IN, (v) => v < 2);
+    byte(Q.P.PC_IN, (v) => v < 3);
+    byte(Q.P.PC_OUT, (v) => v < 4);
+    byte(Q.P.PC_CH, (v) => v < 16);
+    if (covers(addr, len, Q.P.SCALE, 2)) {
+      const v = u16at(Q.P.SCALE);
+      if (v < 0x1000 && v & 1) Q.put16(p, Q.P.SCALE, v);
+    }
+    byte(Q.P.ROOT, (v) => v < 12);
+    byte(Q.P.RESET, (v) => v <= 64);
+    byte(Q.P.CHANGE, (v) => v >= 1 && v <= 64);
+    byte(Q.P.LEVELS, () => true);
+    for (let j = 0; j < 8; j++) {
+      const off = Q.jackAddr(j);
+      if (!covers(addr, len, off, 2)) continue;
+      const t = at(off);
+      const k = at(off + 1);
+      if (t === NONE) p.set([NONE, 0], off);
+      else if (t < Q.TRACKS && k > 0 && k < (j < 4 ? Q.CV_KINDS.length : Q.GATE_KINDS.length)) p.set([t, k], off);
+    }
+    for (let t = 0; t < Q.TRACKS; t++) {
+      const r = Q.trackAddr(t);
+      if (addr < r + Q.TRACK_SIZE && addr + len > r) this._writeTrack(r, addr, src);
+    }
+    this._tempoNow();
+  }
+
+  _writeTrack(r, addr, src) {
+    const len = src.length;
+    const p = this.proj;
+    const has = (k) => covers(addr, len, r + k);
+    const v = (k) => src[r + k - addr];
+    if (has(Q.T.MACHINE) && v(Q.T.MACHINE) < 8 && v(Q.T.MACHINE) !== p[r]) {
+      p[r] = v(Q.T.MACHINE);
+      const own = OWN_CTLS[p[r]];
+      for (let w = 0; own && w < 2; w++) { // a sender that is on and not one of its controls becomes its own
+        const ty = r + Q.T.A_TYPE + 2 * w;
+        if (p[ty] !== 0 && !own.some(([a, b]) => a === p[ty] && b === p[ty + 1])) p.set(own[w], ty);
+      }
+    }
+    if (has(Q.T.CHANNEL) && v(Q.T.CHANNEL) < 16) p[r + Q.T.CHANNEL] = v(Q.T.CHANNEL);
+    if (has(Q.T.OUTPUT) && v(Q.T.OUTPUT) < 4) p[r + Q.T.OUTPUT] = v(Q.T.OUTPUT);
+    for (let w = 0; w < 2; w++) {
+      const o = Q.T.A_TYPE + 2 * w;
+      const type = has(o) ? v(o) : p[r + o];
+      const num = has(o + 1) ? v(o + 1) : p[r + o + 1];
+      if ((has(o) || has(o + 1)) && type < 5 && num < 128) p.set([type, num], r + o);
+    }
+    if (has(Q.T.MUTED) && v(Q.T.MUTED) <= 1) p[r + Q.T.MUTED] = v(Q.T.MUTED);
+    if (has(Q.T.CHORD_CC) && v(Q.T.CHORD_CC) < 128) p[r + Q.T.CHORD_CC] = v(Q.T.CHORD_CC);
+    const trimOk = (x) => Q.s8(x) >= -20 && Q.s8(x) <= 20;
+    if (has(Q.T.CHORD_TRIM) && trimOk(v(Q.T.CHORD_TRIM))) p[r + Q.T.CHORD_TRIM] = v(Q.T.CHORD_TRIM);
+    {
+      const cc = has(Q.T.TIMBRE_CC) ? v(Q.T.TIMBRE_CC) : p[r + Q.T.TIMBRE_CC];
+      const tr = has(Q.T.TIMBRE_TRIM) ? v(Q.T.TIMBRE_TRIM) : p[r + Q.T.TIMBRE_TRIM];
+      if ((has(Q.T.TIMBRE_CC) || has(Q.T.TIMBRE_TRIM)) && cc <= 128 && trimOk(tr)) p.set([cc, tr], r + Q.T.TIMBRE_CC);
+    }
+    if (has(Q.T.WINDOW) && v(Q.T.WINDOW) < 4) p[r + Q.T.WINDOW] = v(Q.T.WINDOW);
+    {
+      const lo = has(Q.T.CHAIN) ? v(Q.T.CHAIN) : p[r + Q.T.CHAIN];
+      const hi = has(Q.T.CHAIN + 1) ? v(Q.T.CHAIN + 1) : p[r + Q.T.CHAIN + 1];
+      if ((has(Q.T.CHAIN) || has(Q.T.CHAIN + 1)) && chainOk(lo, hi)) p.set([lo, hi], r + Q.T.CHAIN);
+    }
+  }
+
+  _writeArr(a, addr, src) {
+    const len = src.length;
+    const r = Q.arrAddr(a);
+    const b = this.arrs;
+    const used = b[r] === 1;
+    if (!used && (addr >= r + 56 || addr + len <= r)) return; // only its spare bytes
+    const ar = b.slice(r, r + Q.ARR_SIZE);
+    if (!used) { // written: used, unless byte 0 says not; every track set, the project's tempo
+      ar.fill(0, 0, 56);
+      ar.fill(NONE, Q.A.CHAIN_LO, 56);
+      ar[Q.A.USED] = 1;
+      Q.put16(ar, Q.A.SET, 0xFFFF);
+      Q.put16(ar, Q.A.TEMPO, Q.u16(this.proj, Q.P.TEMPO));
+    }
+    const has = (k, n = 1) => covers(addr, len, r + k, n);
+    const v = (k) => src[r + k - addr];
+    if (has(Q.A.USED) && v(Q.A.USED) <= 1) ar[Q.A.USED] = v(Q.A.USED);
+    if (has(Q.A.OWN_TEMPO) && v(Q.A.OWN_TEMPO) <= 1) ar[Q.A.OWN_TEMPO] = v(Q.A.OWN_TEMPO);
+    if (has(Q.A.TEMPO, 2)) {
+      const bpm = v(Q.A.TEMPO) | (v(Q.A.TEMPO + 1) << 8);
+      if (bpm >= 3000 && bpm <= 30000) Q.put16(ar, Q.A.TEMPO, bpm);
+    }
+    if (has(Q.A.SET, 2)) ar.set([v(Q.A.SET), v(Q.A.SET + 1)], Q.A.SET);
+    if (has(Q.A.MUTES, 2)) ar.set([v(Q.A.MUTES), v(Q.A.MUTES + 1)], Q.A.MUTES);
+    for (let t = 0; t < Q.TRACKS; t++) {
+      if (has(Q.A.LINE + t) && v(Q.A.LINE + t) < Q.LINES) ar[Q.A.LINE + t] = v(Q.A.LINE + t);
+      const hl = has(Q.A.CHAIN_LO + t);
+      const hh = has(Q.A.CHAIN_HI + t);
+      const lo = hl ? v(Q.A.CHAIN_LO + t) : ar[Q.A.CHAIN_LO + t];
+      const hi = hh ? v(Q.A.CHAIN_HI + t) : ar[Q.A.CHAIN_HI + t];
+      if ((hl || hh) && chainOk(lo, hi)) {
+        ar[Q.A.CHAIN_LO + t] = lo;
+        ar[Q.A.CHAIN_HI + t] = hi;
+      }
+    }
+    if (ar[Q.A.USED] && Q.u16(ar, Q.A.TEMPO) < 3000) {
+      ar[Q.A.OWN_TEMPO] = 0;
+      Q.put16(ar, Q.A.TEMPO, Q.u16(this.proj, Q.P.TEMPO));
+    }
+    if (!ar[Q.A.USED]) {
+      if (used) {
+        unusedArr(b, a);
+        if (this.proj[Q.P.ARR_LAST] === a) this.proj[Q.P.ARR_LAST] = NONE;
+      }
+    } else b.set(ar, r);
+    this._tempoNow();
+  }
+
+  _writeLine(l, off, src) {
+    const before = l.slice(0, Q.L.LANES);
+    const has = (k) => off <= k && k < off + src.length;
+    const v = (k) => src[k - off];
+    if (has(Q.L.LENGTH) && v(Q.L.LENGTH) >= 1 && v(Q.L.LENGTH) <= 64) l[Q.L.LENGTH] = v(Q.L.LENGTH);
+    if (has(Q.L.START) && v(Q.L.START) < 64) l[Q.L.START] = v(Q.L.START);
+    const offset = has(Q.L.OFFSET) ? v(Q.L.OFFSET) : l[Q.L.OFFSET];
+    l[Q.L.OFFSET] = offset < l[Q.L.LENGTH] ? offset : 0;
+    if (has(Q.L.STEP) && v(Q.L.STEP) < 10) l[Q.L.STEP] = v(Q.L.STEP);
+    if (has(Q.L.DIRECTION) && v(Q.L.DIRECTION) < 5) l[Q.L.DIRECTION] = v(Q.L.DIRECTION);
+    if (has(Q.L.SHUFFLE) && v(Q.L.SHUFFLE) <= 26) l[Q.L.SHUFFLE] = v(Q.L.SHUFFLE);
+    if (has(Q.L.ROOT) && (v(Q.L.ROOT) < 12 || v(Q.L.ROOT) === NONE)) l[Q.L.ROOT] = v(Q.L.ROOT);
+    if (has(Q.L.SCALE) && has(Q.L.SCALE + 1)) {
+      const sc = v(Q.L.SCALE) | (v(Q.L.SCALE + 1) << 8);
+      if (sc < 0x1000) Q.put16(l, Q.L.SCALE, sc);
+    }
+    if (l.slice(0, Q.L.LANES).some((x, k) => x !== before[k])) l[Q.L.UNSAVED] = 1;
+  }
+
+  // the tempo playing: the own tempo of the arrangement recalled last, else the project's
+  _tempoNow() {
+    const a = this.proj[Q.P.ARR_LAST];
+    const r = Q.arrAddr(a);
+    const own = a < Q.ARRS && this.arrs[r] === 1 && this.arrs[r + Q.A.OWN_TEMPO] === 1;
+    Q.put16(this.proj, Q.P.TEMPO_NOW, own ? Q.u16(this.arrs, r + Q.A.TEMPO) : Q.u16(this.proj, Q.P.TEMPO));
+  }
+
+  // ---- the "hardware"
+
+  // An arrangement recalled on the unit: each track it sets takes its line, mute and chain.
+  recall(a) {
+    const ar = Q.readArr(this.arrs, a);
+    if (!ar.used) return false;
+    this.proj[Q.P.ARR_LAST] = a;
+    ar.tracks.forEach((x, t) => {
+      if (!x.sets) return;
+      const r = Q.trackAddr(t);
+      this.proj[r + Q.T.PLAYING] = x.line;
+      this.proj[r + Q.T.MUTED] = x.muted ? 1 : 0;
+      this.proj.set(x.chain ?? [NONE, NONE], r + Q.T.CHAIN);
+    });
+    this._tempoNow();
+    this.changed();
+    return true;
+  }
+
+  // A track goes on to its next line that holds something (in its chain, if it has one), as at a seam.
+  nextLine(t) {
+    const r = Q.trackAddr(t);
+    const tr = Q.readTrack(this.proj, t);
+    const [lo, hi] = tr.chain ?? [0, Q.LINES - 1];
+    for (let k = 1; k <= hi - lo + 1; k++) {
+      const n = lo + ((tr.playing - lo + k) % (hi - lo + 1));
+      if (this.lines.has(Q.lineIndex(t, n))) {
+        this.proj[r + Q.T.PLAYING] = n;
+        this.changed();
+        return n;
+      }
+    }
+    return tr.playing;
+  }
+
+  // ---- kept in the browser (the demo): base64 of each image
+  toJSON() {
+    const b64 = (b) => btoa(String.fromCharCode(...b));
+    return { proj: b64(this.proj), arrs: b64(this.arrs), lines: Object.fromEntries([...this.lines].map(([i, b]) => [i, b64(b)])) };
+  }
+  static fromJSON(o) {
+    const bytes = (s, n) => {
+      const b = Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+      if (b.length !== n) throw new Error('bad size');
+      return b;
+    };
+    return new SeqUnit({
+      proj: bytes(o.proj, Q.PROJ_SIZE), arrs: bytes(o.arrs, Q.ARRS_SIZE),
+      lines: new Map(Object.entries(o.lines || {}).map(([i, s]) => [Number(i), bytes(s, Q.LINE_SIZE)])),
+    });
+  }
+}

@@ -1,6 +1,6 @@
 # Eye of Providence
 
-A browser-based **Web MIDI editor for the controller pages of Rotary Club**, a custom firmware for the Behringer BCR32: four pages of 32 knobs and 16 keys, their names, each page's MIDI outputs, and the FH-2 sync entries [Night Shift](https://plentyofnam.es/nightshift/) makes. Derived from [Lilypad](https://plentyofnam.es/lilypad/), the EC4 editor for controlfrog.
+A browser-based **Web MIDI editor for the controller pages and the sequencer of Rotary Club**, a custom firmware for the Behringer BCR32: four pages of 32 knobs and 16 keys, their names, each page's MIDI outputs, and the FH-2 sync entries [Night Shift](https://plentyofnam.es/nightshift/) makes; the sequencer's project, tracks, lines and arrangements (firmware 0.39 on). Derived from [Lilypad](https://plentyofnam.es/lilypad/), the EC4 editor for controlfrog.
 
 ▶︎ **Live editor:** https://plentyofnam.es/eyeofprovidence/
 
@@ -25,7 +25,7 @@ and open <http://localhost:8000/>. After pulling a newer version, hard-reload (C
 ## Requirements
 
 - **Chrome, Edge** or another browser with Web MIDI and SysEx. Safari has no Web MIDI. The browser asks for MIDI/SysEx permission once.
-- For a real unit: a BCR32 running Rotary Club 0.23 or later, on USB. **BCR32 (MIDI)**: pick the port (one named like `BCR32` / `BCR-32` comes first), **Connect**. Older firmware is refused.
+- For a real unit: a BCR32 running Rotary Club 0.23 or later, on USB (the sequencer view: 0.39 or later). **BCR32 (MIDI)**: pick the port (one named like `BCR32` / `BCR-32` comes first), **Connect**. Older firmware is refused.
 
 ## Use
 
@@ -40,6 +40,17 @@ and open <http://localhost:8000/>. After pulling a newer version, hard-reload (C
 - **Save** writes the 4 KB image as a `.bin` backup; **Open** (or drop a file) loads one. Its bytes become changes to send.
 - **Log** in the status bar shows the protocol messages.
 - Unplugging the BCR32 disconnects at once; unsent edits stay.
+
+## The sequencer (Rotary Club 0.39 on)
+
+**Controller | Sequencer** at the top switches views. The sequencer's settings are spaces 4–6 of the protocol (docs/controller-protocol.md, "The sequencer"): the editor reads the project and the arrangements at Connect (19 READs), a track's 64 line heads when the track is shown (64 READs of 0x40), and a line's steps when it is shown (two lanes a READ). With older firmware the switch is greyed out.
+
+- **Project:** tempo, shuffle, sync, clock in, PC in / out / channel, the default scale and root, reset, change; the arrangement recalled last and the tempo playing (read-only). **Jacks:** CV 1–4 and Gate 1–4, each a track and what of it, and its level (0–10 V, 10 V).
+- **Tracks:** the 16 tracks in a strip (machine, the line playing or muted). A track's settings: machine, channel, output, CTRL α / β (type and CC, with the machine's name for it), muted, a Plaits Chords track's chord CC, chord trim, TIMBRE CC (or none) and trim, a Knights Sampler's TIME window; the line playing (read-only) and its chain. **Lines:** T1-1 … T4-16 as on the unit (holds something, playing, unsaved, in the chain). A line's settings: length, start, offset, step, direction, shuffle, root and scale (each its own or the project's); an empty line's are greyed (the unit refuses them). **Steps:** read-only, one row per lane the line holds, 64 steps as two pages of 32, decoded as the unit shows them (notes as C3 = 60, a Knights Sampler's pitch in semitones, chords, trig conditions, REC, CTRL with its glide); steps outside the loop and muted steps dimmed, glides and slides underlined.
+- **Arrangements:** 4 banks of 16. One's tempo (own or the project's), and for each track: sets it (or leaves it as is), its line, muted, its chain. **Use** makes an empty one (every track, the project's tempo, as the unit does); **Clear** clears it on Send.
+- **Collect, then Send**, as for the cells: a changed field gets a red dot; **Send** writes only the changed fields (a two-byte field always whole), then reads them back: what the unit didn't take shows its value again and is counted. Sequencer WRITEs play at once and stay unsaved on the unit until STORE there; no RELOAD. **Read** keeps your edits (field by field), **Discard** drops them, **⌘Z / ⇧⌘Z** undo and redo them with the cells'.
+- **`37` from the unit** (an edit there, a recall, a seam's line change, a WRITE): the project, the arrangements, the line shown and the line its track plays are read again; the other tracks' lines when shown.
+- The demo BCR32 is 0.39 with a small project (an M303 acid line, a Generic chord line, a Knights Sampler, Plaits Chords, three arrangements, jacks on tracks 1 and 3). **Next arr** and **T1 next line** in its panel play the unit's side (a `37`).
 
 **The FH-2 sync:** any controller command (Connect reads space 2) switches the BCR32's FH-2 sync off until its USB goes down (controlfrog: until power-off). Moving the cable from the Mac to the FH-2 brings it back.
 
@@ -58,11 +69,13 @@ Night Shift writes its FH-2 pages into an EC4's setup 15. **Import** copies them
 deno run --allow-read test/run.js      # or: node test/run.js
 ```
 
-or `test/` in the browser (on the live site: https://plentyofnam.es/eyeofprovidence/test/). 43 tests: framing (pack, unpack, checksum, frames), the cell record round trip and clamps, a key's dropped push types, outputs, sync entries, the EC4 → BCR32 mapping (cells and tables), the import from a fake EC4 over Lilypad's device code (controlfrog 0.13 and 0.12) and from `.syx` files, Night Shift's free knobs as blank cells, reads and chunked writes against the mock, a RELOAD the BCR32 could not store, the Read after a Send that failed after a WRITE, WRITE errors, busy retries, touch and state events, EDIT, the live link (EDIT for the page in view, again after a page change, back on drop, nothing with Play edits off), bulk editing (a field on several cells, fill, copy and paste of several), History's merging, an edit made during a Send, a band entry the firmware ignores.
+or `test/` in the browser (on the live site: https://plentyofnam.es/eyeofprovidence/test/). 55 tests: framing (pack, unpack, checksum, frames), the cell record round trip and clamps, a key's dropped push types, outputs, sync entries, the EC4 → BCR32 mapping (cells and tables), the import from a fake EC4 over Lilypad's device code (controlfrog 0.13 and 0.12) and from `.syx` files, Night Shift's free knobs as blank cells, reads and chunked writes against the mock, a RELOAD the BCR32 could not store, the Read after a Send that failed after a WRITE, WRITE errors, busy retries, touch and state events, EDIT, the live link (EDIT for the page in view, again after a page change, back on drop, nothing with Play edits off), bulk editing (a field on several cells, fill, copy and paste of several), History's merging, an edit made during a Send, a band entry the firmware ignores; the sequencer: the space 4, 5 and 6 layouts (round trips, little-endian, signed trims), the lanes' names, the fields byte by byte, Send's chunks for each space (only changed fields, never split, a chain's first and last together), reads against the mock (project, arrangements, a track's heads, a line), WRITE as the firmware takes it (lanes and empty lines refused, read-only, out-of-range and half fields ignored, `37`), Send and read back, Read keeping edits, undo, the 0.39 gate.
+
+`../tools/check_editor_sim.js` drives `js/proto.js` against the firmware's own protocol code (sim_ctl).
 
 ## Files
 
-`js/app.js` the UI · `js/model.js` the 4 KB image, the cell record, rules, sync tables · `js/proto.js` framing and messages · `js/device.js` the host client · `js/mock.js` the demo BCR32 · `js/store.js` the image and the BCR32's copy, diff chunks · `js/import.js` Night Shift's EC4 pages → BCR32 · `js/demo.js` the demo images · `js/midi.js` WebMIDI · `js/live.js` the live link (Play edits) · `js/bulk.js` several cells at once (after Lilypad's) · `js/history.js` Lilypad's · `js/dom.js` Lilypad's at e1f3d8b, without its popup · `js/ec4/` Lilypad's EC4 code byte for byte as Lilypad e1f3d8b (protocol, device, model, `.syx`, mock): copy them over again to re-sync.
+`js/app.js` the UI · `js/seqview.js` the sequencer view · `js/seq.js` the sequencer's spaces 4–6 (layouts, fields, names, lanes, Send's chunks) · `js/seqstore.js` the sequencer as the editor holds it · `js/seqmock.js` the demo BCR32's sequencer · `js/model.js` the 4 KB image, the cell record, rules, sync tables · `js/proto.js` framing and messages · `js/device.js` the host client · `js/mock.js` the demo BCR32 · `js/store.js` the image and the BCR32's copy, diff chunks · `js/import.js` Night Shift's EC4 pages → BCR32 · `js/demo.js` the demo images · `js/midi.js` WebMIDI · `js/live.js` the live link (Play edits) · `js/bulk.js` several cells at once (after Lilypad's) · `js/history.js` Lilypad's · `js/dom.js` Lilypad's at e1f3d8b, without its popup · `js/ec4/` Lilypad's EC4 code byte for byte as Lilypad e1f3d8b (protocol, device, model, `.syx`, mock): copy them over again to re-sync.
 
 ## Choices made here
 
@@ -79,10 +92,12 @@ or `test/` in the browser (on the live site: https://plentyofnam.es/eyeofprovide
 - **Follow** switches tabs only in controller mode (mode 1), and never while a name box, number box or list anywhere in the page has the focus.
 - WRITE ranges join across up to 8 unchanged bytes; reserved bytes are never written. RELOAD gets 5 s (it writes the store). A busy reply (`7F cmd 03`, rcproto.h) is tried again after 20 ms.
 - Connecting keeps edits made before (a file, an import, offline edits) as changes to send; Discard takes the BCR32's.
+- **Sequencer Send:** only changed fields, one WRITE per run of adjacent ones; unchanged bytes are never rewritten (the unit changes mutes and lines while it plays), except between an arrangement track's chain first and last when both changed: the firmware checks them as a pair, so they go in one WRITE with the bytes between. Read back after: the project whole (a machine change sets its senders), each arrangement and line head written. A chain is first < last, as the firmware takes it. The Clear of an arrangement also drops your other edits of it (a WRITE there would make it used again).
 
 ## Not done
 
 - Not tried on hardware: a BCR32 with 0.27, and the EC4 import over real MIDI (both only against mocks). Port names are matched by `/bcr-?32/i` and `/faderfox ec4|ec4/i`.
 - TEXT (value texts) isn't sent; that's Night Shift's live link.
 - Creating FH-2 entries (Night Shift makes them); copying whole pages; Lilypad's replug reconnect and one-tab-per-unit coordination.
-- JSON backups (`.bin` only).
+- JSON backups (`.bin` only); no backup of the sequencer.
+- Editing steps (shown only); copying lines or arrangements; the sequencer not tried on hardware (only against the mock and sim_ctl).

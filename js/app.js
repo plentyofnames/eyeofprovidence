@@ -15,8 +15,15 @@ import { MockDevice as MockEc4 } from './ec4/mock.js';
 import { h, $, replace, download } from './dom.js';
 import { LiveLink } from './live.js';
 import * as B from './bulk.js';
+import * as Q from './seq.js';
+import { SeqStore } from './seqstore.js';
+import { SeqUnit } from './seqmock.js';
+import { seqView } from './seqview.js';
+import { demoSequencer } from './demo.js';
 
 const MOCK_KEY = 'eye-mock-store';
+const MOCK_SEQ_KEY = 'eye-mock-seq';
+const MOCK_FW = [0, 39];
 const PREFS_KEY = 'eye-prefs';
 const CLIP_KEY = 'eye-clip';
 const MIN_FW = [0, 23];
@@ -24,7 +31,9 @@ const MIN_FW = [0, 23];
 const S = {
   store: new Store(),
   sel: { page: 0, cell: 0, multi: null }, // multi: a Set of cells when several are selected (bulk editing)
-  view: 'pages', // 'pages' | 'import'
+  view: 'pages', // 'pages' | 'import' | 'seq'
+  seq: new SeqStore(), // the sequencer (spaces 4-6, 0.39 on)
+  sv: { tab: 'tracks', track: 0, line: null, arr: 0, page: 0, fresh: null }, // the sequencer view: fresh = the track whose lines were read for it
   conn: null, // {dev, kind, name, info}
   devState: null, // {mode, page} as the BCR32 last said
   mock: null,
@@ -47,7 +56,7 @@ function savePrefs() {
   } catch {}
 }
 
-S.history = new History(S.store.img);
+S.history = new History(S.store.img, { regions: () => S.seq.regions() });
 
 const img = () => S.store.img;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -101,6 +110,14 @@ function job(label, fn) {
   chain = p.catch(() => {});
   return p;
 }
+// Background reads (a 37's): in turn with the jobs, without a progress bar.
+function quiet(fn) {
+  const run = () => fn();
+  const p = chain.then(run, run);
+  chain = p.catch(() => {});
+  return p;
+}
+
 let progressTimer = 0;
 function progress() {
   if (!progressTimer) progressTimer = setTimeout(() => ((progressTimer = 0), renderStatus()), 100);
@@ -130,6 +147,20 @@ function edited() {
 let renderPending = 0;
 function scheduleRender() {
   if (!renderPending) renderPending = setTimeout(() => ((renderPending = 0), renderAll()), 0);
+}
+
+// ---- the sequencer (spaces 4-6): edits collect until Send, as the cells' do
+
+const seqOk = () => !!S.conn?.info && Q.seqSupported(S.conn.info);
+// what waits to be sent there (while connected to a unit that has it, or offline)
+const seqDirty = () => (S.seq.loaded && (seqOk() || !S.conn) ? S.seq.dirtyBytes() : 0);
+const dirtyAll = () => S.store.deviceDirtyBytes() + seqDirty();
+const allSummary = () => [S.store.deviceDirtyBytes() ? changeSummary() : '', seqDirty() ? S.seq.summary() : ''].filter(Boolean).join(', ');
+
+function seqEdit(fn, { key = null, label = '' } = {}) {
+  const step = S.history.record(fn, { key, label });
+  if (step) scheduleRender();
+  return step;
 }
 
 // What waits to be sent, in plain words: "3 knobs, 1 key, page settings".
@@ -170,15 +201,23 @@ function getMock() {
     if (b64) image = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
     if (image && image.length !== M.SIZE) image = null;
   } catch {}
-  setMock(image ?? demoImage());
+  let seq = null;
+  try {
+    const j = localStorage.getItem(MOCK_SEQ_KEY);
+    if (j) seq = SeqUnit.fromJSON(JSON.parse(j));
+  } catch {}
+  setMock(image ?? demoImage(), seq ?? demoSequencer());
   return S.mock;
 }
-function setMock(image) {
+function setMock(image, seq) {
   const old = S.mock;
-  S.mock = new MockBcr32(image, { speed: S.prefs.mockSpeed });
+  S.mock = new MockBcr32(image, { speed: S.prefs.mockSpeed, fw: MOCK_FW, seq });
   if (old && S.conn?.kind === 'mock') disconnect(true);
+  let seqTimer = 0;
   S.mock.onUpdate((what) => {
     if (what === 'store') saveMock();
+    // the sequencer's working state is kept as the unit keeps it, a moment after a change
+    if (what === 'seq' && !seqTimer) seqTimer = setTimeout(() => ((seqTimer = 0), saveMock()), 500);
     renderMock();
   });
   saveMock();
@@ -187,6 +226,7 @@ function setMock(image) {
 function saveMock() {
   try {
     localStorage.setItem(MOCK_KEY, btoa(String.fromCharCode(...S.mock.store)));
+    if (S.mock.seq) localStorage.setItem(MOCK_SEQ_KEY, JSON.stringify(S.mock.seq.toJSON()));
   } catch {}
 }
 
@@ -230,6 +270,7 @@ async function connect() {
   };
   dev.addEventListener('state', onDeviceState);
   dev.addEventListener('touch', onDeviceTouch);
+  dev.addEventListener('seq', () => scheduleSeqRefresh()); // 37: the unit changed its sequencer
   // An EDIT can cross a page change on the BCR32: the new page's STATE resends it. Rotary Club
   // 0.27 says so as 7F 2C 06 (not the page in view): then ask which page it shows, in case that
   // STATE was missed.
@@ -262,12 +303,15 @@ async function connect() {
     }
     S.store.forgetDevice(); // a fresh link: what its RAM and controller hold is read now
     const kept = S.store.fromDevice(data); // and kept as "as connected" for the session
+    S.seqFailed = null;
+    // the sequencer (0.39 on): the project and the arrangements now, the lines when shown
+    const seqKept = Q.seqSupported(info) ? await job('Reading the sequencer', (j) => readSequencer(j)) : 0;
     S.history.clear(); // the image is the BCR32's now (plus your edits): undo starts here
     live.reset();
     if (target === 'midi') S.prefs.lastPort = transport.name;
     savePrefs();
     if (S.devState.mode === 1 && S.view === 'pages') S.sel.page = S.devState.page;
-    say(kept ? `Connected: Rotary Club ${info.fwMajor}.${info.fwMinor}. Your edits are kept: ${changeSummary()} to send.`
+    say(kept || seqKept ? `Connected: Rotary Club ${info.fwMajor}.${info.fwMinor}. Your edits are kept: ${allSummary()} to send.`
       : `Connected: Rotary Club ${info.fwMajor}.${info.fwMinor}.`, 'ok');
     renderAll();
     syncEdits();
@@ -343,10 +387,15 @@ async function send() {
   return job('Sending', async (j) => {
     const st = S.store;
     const chunks = st.deviceChunks();
-    if (!chunks.length && !st.deviceDirtyBytes()) return say('Nothing to send: the BCR32 has it all.', 'ok');
+    const seqChunks = seqOk() ? S.seq.chunks() : [];
+    const ctl = chunks.length > 0 || st.deviceDirtyBytes() > 0;
+    if (!ctl && !seqChunks.length) return say('Nothing to send: the BCR32 has it all.', 'ok');
     const what = changeSummary();
-    j.total = chunks.length;
+    j.total = chunks.length + seqChunks.length;
     const t0 = performance.now();
+    // the sequencer first: its WRITEs play at once (unsaved on the unit until STORE), no RELOAD
+    const seqSent = seqChunks.length ? await sendSequencer(j, seqChunks) : '';
+    if (!ctl) return say(`Sent ${seqSent} (${((performance.now() - t0) / 1000).toFixed(1)} s).`, seqSent.includes('not taken') ? 'error' : 'ok');
     // Written into the BCR32's RAM first (st.written); only RELOAD makes it use and keep them.
     // Until RELOAD answers 21, nothing counts as stored: a Cancel or an error leaves the written
     // bytes to send (and a Read meanwhile keeps the stored bytes as their baseline), and the next
@@ -392,8 +441,139 @@ async function send() {
     st.committed();
     live.reset(); // RELOAD drops the RAM edits; the image has them now
     syncEdits();
-    say(`Sent ${what} (${((performance.now() - t0) / 1000).toFixed(1)} s). Stored.`, 'ok');
+    say(`Sent ${[what, seqSent].filter(Boolean).join('; ')} (${((performance.now() - t0) / 1000).toFixed(1)} s). Stored.`, 'ok');
   });
+}
+
+// The sequencer's changed fields, one WRITE each run (seqChunks), then read back: the project
+// whole (a machine sets its senders too), each arrangement and line head written. What the BCR32
+// didn't take (out of range on the unit) shows its value again and is counted.
+async function sendSequencer(j, chunks) {
+  const dev = S.conn.dev;
+  const what = S.seq.summary();
+  const done = [];
+  for (const c of chunks) {
+    if (j.cancelled) throw new Error('Send cancelled.');
+    if (!S.conn) throw new Error('BCR32 disconnected.');
+    try {
+      await dev.write(c.addr, c.data, c.space);
+    } catch (e) {
+      logLine('!', null, e.message);
+      throw new Error(e.status === 1 ? `The BCR32 refused a ${['', '', '', '', 'project', 'arrangement', 'line'][c.space]} write. The rest stays to send.` : 'Send stopped. Send again.');
+    }
+    c.region.written(c.off, c.data);
+    done.push(c);
+    j.done++;
+    progress();
+  }
+  j.label = 'Reading back';
+  const seq = S.seq;
+  if (done.some((c) => c.region === seq.proj)) seq.proj.fromDevice(0, await dev.readRange(Q.SP.PROJECT, 0, Q.PROJ_SIZE));
+  for (const a of new Set(done.filter((c) => c.region === seq.arrs).map((c) => Math.floor(c.off / Q.ARR_SIZE)))) {
+    seq.arrs.fromDevice(Q.arrAddr(a), await dev.read(Q.arrAddr(a), Q.ARR_SIZE, Q.SP.ARRS));
+  }
+  for (const r of new Set(done.map((c) => c.region).filter((r) => r.space === Q.SP.LINES))) await readLine(r.t, r.n, r.lanes);
+  let refused = 0;
+  for (const c of done) for (let k = 0; k < c.data.length; k++) if (c.region.dev[c.off + k] !== c.data[k]) refused++;
+  return what + (refused ? `, ${refused} byte${refused === 1 ? '' : 's'} not taken` : '');
+}
+
+// The project and the arrangements (19 READs); the lines are read when shown.
+async function readSequencer(j) {
+  const dev = S.conn.dev;
+  j.total = Math.ceil(Q.PROJ_SIZE / 256) + Math.ceil(Q.ARRS_SIZE / 256);
+  j.done = 0;
+  const step = () => (j.done++, progress());
+  const proj = await dev.readRange(Q.SP.PROJECT, 0, Q.PROJ_SIZE, step);
+  const arrs = await dev.readRange(Q.SP.ARRS, 0, Q.ARRS_SIZE, step);
+  const kept = S.seq.proj.fromDevice(0, proj) + S.seq.arrs.fromDevice(0, arrs);
+  S.seq.staleAll();
+  S.sv.fresh = null;
+  return kept;
+}
+
+// A track's 64 line heads (64 READs of 0x40): which lines hold something, their settings.
+async function readHeads(t, j) {
+  const dev = S.conn.dev;
+  j.total = Q.LINES;
+  for (let n = 0; n < Q.LINES; n++) {
+    if (j.cancelled || !S.conn) throw new Error('cancelled');
+    const r = S.seq.line(t, n);
+    r.fromDevice(0, await dev.read(Q.lineAddr(t, n), Q.HEAD_SIZE, Q.SP.LINES));
+    r.head = true;
+    r.stale = false;
+    j.done = n + 1;
+    progress();
+  }
+  S.seq.tracks.set(t, 'read');
+  S.sv.fresh = t;
+}
+
+// One line's head, and its lanes (up to 15 x 128 bytes) when asked.
+async function readLine(t, n, lanes = true) {
+  const dev = S.conn.dev;
+  const r = S.seq.line(t, n);
+  r.fromDevice(0, await dev.read(Q.lineAddr(t, n), Q.HEAD_SIZE, Q.SP.LINES));
+  r.head = true;
+  r.stale = false;
+  if (!lanes) return;
+  const hd = Q.readHead(r.img);
+  if (hd.has && hd.lanes) r.fromDevice(Q.LANES_AT, await dev.readRange(Q.SP.LINES, Q.lineAddr(t, n) + Q.LANES_AT, Q.LANE_SIZE * hd.lanes));
+  r.lanes = true;
+  r.lanesStale = false;
+}
+
+// The sequencer view shows track t, line n: read what it needs and hasn't (lazily, one job).
+let needBusy = false;
+function need(t, n) {
+  if (!seqOk() || needBusy || S.job || !S.seq.loaded) return;
+  const st = S.seq.trackState(t);
+  const heads = !st || (st === 'stale' && S.sv.fresh !== t);
+  const r = S.seq.peek(t, n);
+  const line = !heads && !!r && (r.stale || (Q.readHead(r.img).has && (!r.lanes || r.lanesStale)));
+  if (!heads && !line) return;
+  const key = `${t}/${heads ? 'h' : n}`;
+  if (S.seqFailed === key) return; // not again until a Read or a new link
+  needBusy = true;
+  setTimeout(async () => {
+    try {
+      if (heads) await job(`Reading track ${t + 1}`, (j) => readHeads(t, j));
+      else await job(`Reading ${Q.lineName(n)}`, () => readLine(t, n, true));
+    } catch (e) {
+      S.seqFailed = key;
+      showError(e);
+    } finally {
+      needBusy = false;
+      scheduleRender();
+    }
+  }, 0);
+}
+
+// A 37 from the unit (an edit there, a recall, a seam's line change, a WRITE): the project and
+// the arrangements again, the line shown and the line its track plays; the other lines when shown.
+let seqTimer = 0;
+function scheduleSeqRefresh() {
+  if (seqTimer) return;
+  seqTimer = setTimeout(() => {
+    seqTimer = 0;
+    seqRefresh().catch((e) => logLine('!', null, e.message));
+  }, 250);
+}
+async function seqRefresh() {
+  if (!seqOk() || !S.seq.loaded) return;
+  await quiet(async () => {
+    const dev = S.conn?.dev;
+    if (!dev || !seqOk()) return;
+    S.seq.proj.fromDevice(0, await dev.readRange(Q.SP.PROJECT, 0, Q.PROJ_SIZE));
+    S.seq.arrs.fromDevice(0, await dev.readRange(Q.SP.ARRS, 0, Q.ARRS_SIZE));
+    S.seq.staleAll();
+    const t = S.sv.track;
+    if (S.view === 'seq' && S.sv.tab === 'tracks' && S.sv.fresh === t) {
+      const playing = Q.readTrack(S.seq.proj.img, t).playing;
+      for (const n of new Set([S.sv.line, playing])) if (n < Q.LINES && S.seq.peek(t, n)?.head) await readLine(t, n, n === S.sv.line);
+    }
+  });
+  scheduleRender();
 }
 
 async function reread() {
@@ -401,17 +581,23 @@ async function reread() {
   await job('Reading', async (j) => {
     const data = await S.conn.dev.readAll((k, n) => ((j.done = k), (j.total = n), progress()));
     const kept = S.store.fromDevice(data);
+    S.seqFailed = null;
+    const seqKept = seqOk() ? await readSequencer(j) : 0;
     S.history.clear();
     live.reset();
     syncEdits();
-    say(kept ? `Read. Your edits stay: ${changeSummary()} to send.` : 'Read.', 'ok');
+    say(kept || seqKept ? `Read. Your edits stay: ${allSummary()} to send.` : 'Read.', 'ok');
   }).catch(showError);
 }
 
 function discard() {
   const base = S.store.dev ?? S.store.file;
-  if (!base) return;
-  if (edit(() => img().set(base), { label: 'discard', header: false })) say(`Back to ${S.store.dev ? 'the BCR32' : S.store.fileName}. ⌘Z brings the edits back.`);
+  if (!base && !S.seq.loaded) return;
+  const done = edit(() => {
+    if (base) img().set(base);
+    S.seq.revertAll(); // the sequencer's edits too: back to what the BCR32 holds
+  }, { label: 'discard', header: false });
+  if (done) say(`Back to ${S.store.dev || !base ? 'the BCR32' : S.store.fileName}. ⌘Z brings the edits back.`);
 }
 
 // The image the BCR32 had when the session connected, as an edit (so it goes back to the unit
@@ -607,7 +793,16 @@ function undoRedo(redo) {
   const step = redo ? S.history.redo() : S.history.undo();
   if (!step) return;
   S.store.touch(step.changes.keys());
-  const where = M.locate(step.changes.keys().next().value);
+  const first = step.changes.keys().next().value;
+  const sq = first >= M.SIZE ? SeqStore.locate(first) : null;
+  if (sq) { // the sequencer: show where the step was
+    S.view = 'seq';
+    if (sq.space === Q.SP.ARRS) Object.assign(S.sv, { tab: 'arrs', arr: sq.a });
+    else if (sq.space === Q.SP.LINES) Object.assign(S.sv, { tab: 'tracks', track: sq.t, line: sq.n });
+    else if (sq.t !== undefined) Object.assign(S.sv, { tab: 'tracks', track: sq.t });
+    else S.sv.tab = 'project';
+  }
+  const where = sq ? {} : M.locate(first);
   if (where.page !== undefined && S.view === 'pages') {
     S.sel.page = where.page;
     if (where.cell !== undefined) S.sel.cell = where.cell;
@@ -630,7 +825,7 @@ function renderToolbar() {
   const c = S.conn;
   const busy = !!S.job;
   const info = c?.info;
-  const n = S.store.deviceDirtyBytes();
+  const n = dirtyAll();
   $('#connect').textContent = c ? 'Disconnect' : 'Connect';
   $('#target').disabled = !!c;
   $('#midiport').hidden = $('#target').value !== 'midi';
@@ -641,26 +836,54 @@ function renderToolbar() {
   const send = $('#send');
   send.disabled = !info || busy || !n;
   send.textContent = 'Send';
-  send.title = info && n ? `Write ${changeSummary()} to the BCR32 and store them` : 'Write the changes to the BCR32 and store them';
+  send.title = info && n ? `Write ${allSummary()} to the BCR32 (pages stored; the sequencer's unsaved there until STORE)` : 'Write the changes to the BCR32';
   $('#reread').disabled = !info || busy;
   $('#undo').disabled = !S.history.canUndo;
   $('#redo').disabled = !S.history.canRedo;
-  $('#discard').disabled = busy || !(S.store.dev ?? S.store.file) || !(S.store.dev ? n : S.store.unsaved());
+  $('#discard').disabled = busy || !((S.store.dev ?? S.store.file) && (S.store.dev ? S.store.deviceDirtyBytes() : S.store.unsaved())) && !seqDirty();
   $('#asconnected').disabled = busy || !S.store.connected || !differs(img(), S.store.connected);
   $('#asconnected').hidden = !S.store.connected;
   $('#save').disabled = busy || !S.store.loaded;
   $('#import').classList.toggle('on', S.view === 'import');
   document.body.classList.toggle('connected', !!info);
+  document.body.classList.toggle('seqmode', S.view === 'seq');
+  const ctlBtn = $('#modes [data-view="pages"]');
+  const seqBtn = $('#modes [data-view="seq"]');
+  ctlBtn.classList.toggle('on', S.view !== 'seq');
+  ctlBtn.classList.toggle('dirty', !!S.store.deviceDirtyBytes());
+  seqBtn.classList.toggle('on', S.view === 'seq');
+  seqBtn.classList.toggle('dirty', !!seqDirty());
+  const old = !!info && !Q.seqSupported(info);
+  seqBtn.disabled = old;
+  seqBtn.title = old ? `Rotary Club ${Q.MIN_FW.join('.')} or later` : 'The project, tracks, lines and arrangements';
+}
+
+function setView(v) {
+  if (v === 'seq' && S.conn?.info && !seqOk()) return;
+  S.view = v;
+  renderAll();
 }
 
 function renderMain() {
   const main = $('#main');
   if (S.view === 'import') return replace(main, importView());
+  if (S.view === 'seq') return replace(main, ...seqView(seqCtx()));
   if (!S.store.loaded && !S.conn) return replace(main, welcome());
   if (S.reading && !S.store.dev && !S.store.loaded) return replace(main, h('div', { class: 'reading' }, `Reading ${S.conn?.name ?? 'the BCR32'}…`));
   replace(main, pageBar(), h('div', { class: 'knobs', id: 'knobs' }, range(0, M.KNOBS).map((c) => cellBox(S.sel.page, c))),
     h('div', { class: 'keys-head' }, h('span', {}, 'Keys'), S.imported ? importedNote() : null),
     h('div', { class: 'keys', id: 'keys' }, range(0, M.KEYS).map((j) => cellBox(S.sel.page, M.keyCell(j)))));
+}
+
+function seqCtx() {
+  let note = null;
+  if (S.conn?.info && !seqOk()) note = { text: `Sequencer: Rotary Club ${Q.MIN_FW.join('.')} or later (this one: ${S.conn.info.fwMajor}.${S.conn.info.fwMinor}).`, actions: null };
+  else if (!S.seq.loaded && !S.conn) {
+    note = { text: 'Sequencer: connect a BCR32.', actions: h('span', { class: 'sq-acts' },
+      h('button', { class: 'primary', onclick: () => (($('#target').value = 'mock'), connect()) }, 'Demo BCR32'),
+      h('button', { onclick: () => (($('#target').value = 'midi'), renderToolbar(), connect()) }, 'Connect BCR32')) };
+  }
+  return { S, edit: seqEdit, render: renderAll, need, note, ui: { numField, selectField, check } };
 }
 
 function HEXAGRAM() {
@@ -674,7 +897,7 @@ function welcome() {
   return h('div', { class: 'welcome' },
     HEXAGRAM(),
     h('h2', {}, 'Eye of Providence'),
-    h('p', { class: 'lead' }, 'Pages for the BCR32 running Rotary Club.'),
+    h('p', { class: 'lead' }, 'Pages and sequencer for the BCR32 running Rotary Club.'),
     h('div', { class: 'welcome-actions' },
       h('button', { class: 'primary', onclick: go(() => (($('#target').value = 'mock'), connect())) }, 'Demo BCR32'),
       h('button', { onclick: go(() => (($('#target').value = 'midi'), renderToolbar(), connect())) }, S.prefs.lastPort ? `Connect ${S.prefs.lastPort}` : 'Connect BCR32'),
@@ -1088,7 +1311,7 @@ function importView() {
 function renderStatus() {
   const j = S.job;
   const msg = S.message;
-  const n = S.store.deviceDirtyBytes();
+  const n = dirtyAll();
   let prog = null;
   if (j) {
     prog = h('div', { class: 'job' },
@@ -1096,7 +1319,7 @@ function renderStatus() {
       h('progress', { max: 1, value: j.total ? j.done / j.total : 0 }),
       h('button', { class: 'small', onclick: () => ((j.cancelled = true), S.imp.dev ? S.imp.dev.abort() : S.conn?.dev.abort()) }, 'Cancel'));
   }
-  const pend = S.store.dev && S.conn ? (n ? `${changeSummary()} to send` : 'BCR32 up to date') : S.store.unsaved() ? 'unsaved' : '';
+  const pend = (S.store.dev || S.seq.loaded) && S.conn ? (n ? `${allSummary()} to send` : 'BCR32 up to date') : S.store.unsaved() || seqDirty() ? 'unsaved' : '';
   const ds = S.devState;
   replace($('#status'),
     h('div', { class: 'msg ' + (msg?.kind || '') }, msg?.text || ''),
@@ -1183,7 +1406,7 @@ function renderMock() {
       h('span', { class: 'hint' }, ` Rotary Club ${m.fw.join('.')} · ${m.port ? 'connected' : 'not connected'} · touch events ${m.touchOn ? 'on' : 'off'} · FH-2 sync ${m.syncOff ? 'off until USB goes down' : 'on'}`)),
     h('div', { class: 'mock-body' },
       h('div', { class: 'mock-unit' },
-        h('div', { class: 'oled' }, h('div', { class: 'otop' }, m.mode === 1 ? `CTRL  P${m.page + 1} ${pn}` : 'SEQUENCER'), h('div', {}, line2)),
+        h('div', { class: 'oled' }, h('div', { class: 'otop' }, m.mode === 1 ? `CTRL  P${m.page + 1} ${pn}` : `SEQUENCER${mockSeqLine(m)}`), h('div', {}, line2)),
         h('div', { class: 'mock-keys' },
           h('button', { class: 'small' + (m.mode === 1 ? ' on' : ''), title: 'Sequencer / controller', onclick: () => m.setMode(m.mode ? 0 : 1) }, 'ZAQ/CTRL'),
           range(0, 4).map((q) => h('button', { class: 'small' + (q === m.page ? ' on' : ''), onclick: () => m.setPage(q) }, `T${q + 1}`)))),
@@ -1201,8 +1424,21 @@ function renderMock() {
         h('div', { class: 'hint' }, `${m.stats.reads} reads · ${m.stats.writes} writes · ${m.stats.reloads} reloads · ${m.stats.edits} edits`),
         h('div', { class: 'mock-btns' },
           h('button', { class: 'small', onclick: () => m.powerCycle(), title: 'Back to the stored image; FH-2 sync on again' }, 'Power cycle'),
-          h('button', { class: 'small', onclick: () => (setMock(demoImage()), say('Demo BCR32 reset.')) }, 'Reset demo'),
-          h('button', { class: 'small', onclick: () => (setMock(M.blankImage()), say('Demo BCR32 blank.')) }, 'Blank')))));
+          h('button', { class: 'small', onclick: () => (setMock(demoImage(), demoSequencer()), say('Demo BCR32 reset.')) }, 'Reset demo'),
+          h('button', { class: 'small', onclick: () => (setMock(M.blankImage(), new SeqUnit()), say('Demo BCR32 blank.')) }, 'Blank')),
+        m.seq ? h('div', { class: 'mock-btns' }, h('span', { class: 'hint' }, 'Sequencer: '),
+          h('button', { class: 'small', title: 'Recall the next arrangement, as on INST', onclick: () => mockRecall(m) }, 'Next arr'),
+          h('button', { class: 'small', title: 'Track 1 goes on to its next line, as at a seam', onclick: () => m.seq.nextLine(0) }, 'T1 next line')) : null)));
+}
+
+function mockSeqLine(m) {
+  if (!m.seq) return '';
+  const p = Q.readProject(m.seq.proj);
+  return `  ${Q.arrName(p.arrLast)}  ${(p.tempoNow / 100).toFixed(1)}`;
+}
+function mockRecall(m) {
+  const now = m.seq.proj[Q.P.ARR_LAST];
+  for (let k = 1; k <= Q.ARRS; k++) if (m.seq.recall(((now === Q.NONE ? -1 : now) + k) % Q.ARRS)) return;
 }
 
 // ------------------------------------------------------------------ keyboard
@@ -1257,6 +1493,7 @@ function init() {
   $('#open').onclick = () => $('#fileinput').click();
   $('#save').onclick = () => save();
   $('#import').onclick = () => (S.view === 'import' ? ((S.view = 'pages'), renderAll()) : openImport());
+  for (const b of document.querySelectorAll('#modes [data-view]')) b.onclick = () => setView(b.dataset.view);
   $('#undo').onclick = () => undoRedo(false);
   $('#redo').onclick = () => undoRedo(true);
   for (const id of ['#fileinput', '#syxinput']) {
@@ -1286,7 +1523,7 @@ function init() {
     if (f) openFile(f).catch(showError);
   });
   window.addEventListener('beforeunload', (e) => {
-    if (S.conn?.info ? S.store.deviceDirtyBytes() && S.store.unsaved() : S.store.unsaved()) {
+    if ((S.conn?.info ? S.store.deviceDirtyBytes() && S.store.unsaved() : S.store.unsaved()) || seqDirty()) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -1301,6 +1538,6 @@ function init() {
 }
 
 // For debugging from the console.
-window.eye = { S, M, I, connect, disconnect, send, edit, undoRedo, getMock };
+window.eye = { S, M, I, Q, connect, disconnect, send, edit, seqEdit, undoRedo, getMock, renderAll };
 
 init();

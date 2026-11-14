@@ -3,7 +3,7 @@
 // EDIT have no reply and go out after the request in flight. A BCR32 that is busy (a flash read
 // pending) answers 7F cmd 03: the request is tried again shortly after.
 
-import { CMD, SPACE, MAX_CHUNK, WRITE_STATUS_TEXT, host, decodeReply, describeReply, describeCommand, ProtocolError } from './proto.js';
+import { CMD, SPACE, SPACE_SIZE, MAX_CHUNK, WRITE_STATUS_TEXT, host, decodeReply, describeReply, describeCommand, ProtocolError } from './proto.js';
 import { SIZE } from './model.js';
 
 const BUSY = 3;
@@ -58,6 +58,7 @@ export class Device extends EventTarget {
     if (r.type === 'state') this._emit('state', { mode: r.mode, page: r.page, solicited: !!p && p.match(r) });
     if (r.type === 'touch') this._emit('touch', r);
     if (r.type === 'tracks') this._emit('tracks', r);
+    if (r.type === 'seq') this._emit('seq', r);
   }
 
   _settle(err, value, retryable = false) {
@@ -144,12 +145,28 @@ export class Device extends EventTarget {
     return img;
   }
 
-  async write(addr, data) {
+  // `len` bytes of a space from addr, in READs of up to 256 bytes (the sequencer's spaces).
+  async readRange(space, addr, len, onStep = () => {}, chunk = MAX_CHUNK) {
+    const out = new Uint8Array(len);
+    const n = Math.ceil(len / chunk);
+    for (let o = 0, k = 0; o < len; o += chunk, k++) {
+      out.set(await this.read(addr + o, Math.min(chunk, len - o), space), o);
+      onStep(k + 1, n);
+    }
+    return out;
+  }
+
+  // A WRITE into the controller (space 2) or the sequencer (spaces 4-6, 0.39 on). Status 1 (a bad
+  // range, or a part that can't be written) or 2 throws, with the status on the error.
+  async write(addr, data, space = SPACE.CONTROLLER) {
+    const size = SPACE_SIZE[space] ?? SIZE;
     if (data.length < 1 || data.length > MAX_CHUNK) throw new RangeError(`WRITE length must be 1-${MAX_CHUNK}`);
-    if (addr < 0 || addr + data.length > SIZE) throw new RangeError('WRITE past the controller space');
-    const r = await this.request(CMD.WRITE, host.write(addr, data),
-      (r) => r.type === 'write' && r.space === SPACE.CONTROLLER && r.addr === addr, { retries: 2 });
-    if (r.status !== 0) throw new Error(`write at 0x${addr.toString(16)} failed: ${WRITE_STATUS_TEXT[r.status] ?? 'status ' + r.status}`);
+    if (addr < 0 || addr + data.length > size) throw new RangeError(`WRITE past space ${space}`);
+    const r = await this.request(CMD.WRITE, host.write(addr, data, space),
+      (r) => r.type === 'write' && r.space === space && r.addr === addr, { retries: 2 });
+    if (r.status !== 0) {
+      throw Object.assign(new Error(`write at ${space === SPACE.CONTROLLER ? '' : space + ':'}0x${addr.toString(16)} failed: ${WRITE_STATUS_TEXT[r.status] ?? 'status ' + r.status}`), { status: r.status });
+    }
     return r.status;
   }
 
