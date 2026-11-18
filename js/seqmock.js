@@ -19,9 +19,10 @@ export function freshProject() {
   b.set([0, 0, 16, NONE], Q.P.ROOT); // root, reset, change, the arrangement recalled last
   Q.put16(b, Q.P.TEMPO_NOW, 12000);
   b[Q.P.LEVELS] = 0;
+  b.set([0, 0, 0], Q.P.CLOCK_OUT); // 0.40: clock out off, transpose off, none now
   for (let j = 0; j < 8; j++) b.set([NONE, 0], Q.jackAddr(j));
   // a fresh unit's tracks: track n on channel n, off, USB, CC 74 and 71, chord CC 20, TIMBRE CC 21, 1 s
-  for (let t = 0; t < Q.TRACKS; t++) b.set([Q.M.OFF, t, 0, 1, 74, 1, 71, 0, 20, 0, 21, 0, 2, 0, NONE, NONE], Q.trackAddr(t));
+  for (let t = 0; t < Q.TRACKS; t++) b.set([Q.M.OFF, t, 0, 1, 74, 1, 71, 0, 20, 0, 21, 0, 2, 0, NONE, NONE, 1], Q.trackAddr(t));
   return b;
 }
 export function unusedArr(b, a) {
@@ -117,6 +118,11 @@ export class SeqUnit {
     byte(Q.P.RESET, (v) => v <= 64);
     byte(Q.P.CHANGE, (v) => v >= 1 && v <= 64);
     byte(Q.P.LEVELS, () => true);
+    byte(Q.P.CLOCK_OUT, (v) => v <= 7);
+    if (covers(addr, len, Q.P.TRANSPOSE_CH) && at(Q.P.TRANSPOSE_CH) <= 16) {
+      p[Q.P.TRANSPOSE_CH] = at(Q.P.TRANSPOSE_CH);
+      if (!p[Q.P.TRANSPOSE_CH]) p[Q.P.TRANSPOSE] = 0; // off: none
+    }
     for (let j = 0; j < 8; j++) {
       const off = Q.jackAddr(j);
       if (!covers(addr, len, off, 2)) continue;
@@ -163,6 +169,7 @@ export class SeqUnit {
       if ((has(Q.T.TIMBRE_CC) || has(Q.T.TIMBRE_TRIM)) && cc <= 128 && trimOk(tr)) p.set([cc, tr], r + Q.T.TIMBRE_CC);
     }
     if (has(Q.T.WINDOW) && v(Q.T.WINDOW) < 4) p[r + Q.T.WINDOW] = v(Q.T.WINDOW);
+    if (has(Q.T.FOLLOWS) && v(Q.T.FOLLOWS) <= 1) p[r + Q.T.FOLLOWS] = v(Q.T.FOLLOWS);
     {
       const lo = has(Q.T.CHAIN) ? v(Q.T.CHAIN) : p[r + Q.T.CHAIN];
       const hi = has(Q.T.CHAIN + 1) ? v(Q.T.CHAIN + 1) : p[r + Q.T.CHAIN + 1];

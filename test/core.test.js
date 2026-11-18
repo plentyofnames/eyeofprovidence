@@ -1113,10 +1113,10 @@ test('sequencer: the fields byte by byte (writable, read-only, two bytes)', () =
   assert(f(4, 0x11).start === 0x10 && f(4, 0x11).size === 2 && f(4, 0x11).kind === 'rw', 'tempo: 2 bytes');
   assert(f(4, 0x19).start === 0x18 && f(4, 0x19).size === 2, 'scale: 2 bytes');
   assert(!Q.writable(4, 0x1D) && !Q.writable(4, 0x1E) && !Q.writable(4, 0x1F) && !Q.writable(4, 0x00), 'read-only: the head, recalled, playing');
-  assert(Q.writable(4, 0x20) && !Q.writable(4, 0x21) && !Q.writable(4, 0x40), 'levels; FF bytes');
+  assert(Q.writable(4, 0x20) && Q.writable(4, 0x21) && Q.writable(4, 0x22) && !Q.writable(4, 0x23) && !Q.writable(4, 0x24) && !Q.writable(4, 0x40), 'levels, clock out, transpose (0.40); the transpose now read-only; FF bytes');
   assert(f(4, 0x37).start === 0x36 && f(4, 0x37).size === 2, 'a jack: track and kind together');
   const t5 = Q.trackAddr(5);
-  assert(Q.writable(4, t5) && Q.writable(4, t5 + 12) && !Q.writable(4, t5 + 13) && !Q.writable(4, t5 + 16), 'a track: 0-12, the chain; not the line playing');
+  assert(Q.writable(4, t5) && Q.writable(4, t5 + 12) && !Q.writable(4, t5 + 13) && Q.writable(4, t5 + 16) && !Q.writable(4, t5 + 17), 'a track: 0-12, the chain, follows (0.40); not the line playing');
   assert(f(4, t5 + 15).start === t5 + 14 && f(4, t5 + 15).size === 2, 'a track\'s chain: 2 bytes');
   assert(f(5, 64 * 9 + 3).start === 64 * 9 + 2 && f(5, 64 * 9 + 7).start === 64 * 9 + 6, 'tempo, set, mutes: 2 bytes');
   assert(Q.writable(5, 64 * 9 + 55) && !Q.writable(5, 64 * 9 + 56), 'arrangement bytes 56-63: FF');
@@ -1348,6 +1348,30 @@ test('sequencer: the 0.39 gate', async () => {
   eq(unit.lines.size, demoSequencer().lines.size, 'its lines');
   const r = new Region(5, 64);
   eq(r.dirtyBytes(), 0, 'nothing to send before a read');
+});
+
+test('sequencer 0.40: clock out, the transpose, a track that follows it; retrig rolls and NEI decoded', async () => {
+  const mock = seqMock();
+  const dev = connect(mock);
+  await dev.write(Q.P.CLOCK_OUT, [6, 3, 9], Q.SP.PROJECT); // DIN A+B, channel 3, the transpose (read-only)
+  const p = Q.readProject(mock.seq.proj);
+  assert(p.clockOut === 6 && p.transposeCh === 3 && p.transpose === 0, 'clock out and the channel taken, the transpose read-only');
+  await dev.write(Q.trackAddr(2) + Q.T.FOLLOWS, [0], Q.SP.PROJECT);
+  eq(Q.readTrack(mock.seq.proj, 2).follows, 0, 'TR3 doesn\'t follow it');
+  const img = Uint8Array.from(mock.seq.proj);
+  Q.setProject(img, 'clockOut', 9);
+  Q.setTrack(img, 2, 'follows', 1);
+  assert(img[Q.P.CLOCK_OUT] === 7 && Q.readTrack(img, 2).follows === 1, 'set: clamped to all; follows again');
+  eq(Q.fieldAt(Q.SP.PROJECT, Q.P.TRANSPOSE).kind, 'ro', 'the transpose now: read-only');
+  const r = Q.retrigParts(2 + 16 * 3 - 256 * 5);
+  assert(r.notes === 2 && r.steps === 4 && r.fade === -5, '2 a step over 4 steps, fading out 5');
+  const c = Q.laneCell(Q.LANE.RETRIG, 2 + 16 * 3 - 256 * 5);
+  eq(c.t, '×2 4st ↘5', 'its cell');
+  eq(Q.laneCell(Q.LANE.RETRIG, 3).t, '×3', 'a 0.39 value: 3 in the step');
+  eq(Q.laneCell(Q.LANE.RETRIG, 0).dim, true, 'one: resting');
+  eq(Q.GATE_VALUES[22], 'NEI', 'NEI');
+  eq(Q.GATE_VALUES[23], 'not NEI', 'not NEI');
+  dev.close();
 });
 
 // load(path) returns a file's bytes, or null (for optional local files; none needed now).

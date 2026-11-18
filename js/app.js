@@ -23,7 +23,7 @@ import { demoSequencer } from './demo.js';
 
 const MOCK_KEY = 'eye-mock-store';
 const MOCK_SEQ_KEY = 'eye-mock-seq';
-const MOCK_FW = [0, 39];
+const MOCK_FW = [0, 40];
 const PREFS_KEY = 'eye-prefs';
 const CLIP_KEY = 'eye-clip';
 const MIN_FW = [0, 23];

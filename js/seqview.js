@@ -71,9 +71,13 @@ function projectTab(p) {
     srow('Shuffle', ui.selectField('pshuffle', range(0, 26).map((v) => ({ value: v, label: `${50 + v} %` })), p.shuffle, set('shuffle', 'shuffle')), { dirty: ch(Q.P.SHUFFLE) }),
     srow('Sync', ui.selectField('psync', opts(Q.SYNCS), p.sync, set('sync', 'sync')), { dirty: ch(Q.P.SYNC) }),
     srow('Clock in', ui.selectField('pclock', opts(Q.CLOCK_INS), p.clockIn, set('clockIn', 'clock in')), { dirty: ch(Q.P.CLOCK_IN) }),
+    srow('Clock out', ui.selectField('pclockout', Q.CLOCK_OUTS.map(([value, label]) => ({ value, label })), p.clockOut, set('clockOut', 'clock out')),
+      { dirty: ch(Q.P.CLOCK_OUT), title: 'MIDI clock, Start and Stop' }),
     srow('PC in', ui.selectField('ppcin', opts(Q.PC_INS), p.pcIn, set('pcIn', 'PC in')), { dirty: ch(Q.P.PC_IN) }),
     srow('PC out', ui.selectField('ppcout', opts(Q.PC_OUTS), p.pcOut, set('pcOut', 'PC out')), { dirty: ch(Q.P.PC_OUT) }),
     srow('PC channel', ui.selectField('ppcch', range(0, 16).map((v) => ({ value: v, label: String(v + 1) })), p.pcCh, set('pcCh', 'PC channel')), { dirty: ch(Q.P.PC_CH) }),
+    srow('Transpose', ui.selectField('ptrch', [{ value: 0, label: 'off' }, ...range(1, 17).map((v) => ({ value: v, label: `ch ${v}` }))], p.transposeCh,
+      set('transposeCh', 'transpose channel')), { dirty: ch(Q.P.TRANSPOSE_CH), title: 'Notes on this channel transpose the tracks that follow (C3: none)' }),
     srow('Scale', ui.selectField('pscale', scaleOpts, p.scale, set('scale', 'scale')), { dirty: ch(Q.P.SCALE, 2), title: 'The default for lines without their own' }),
     srow('Root', ui.selectField('proot', opts(Q.ROOTS), p.root, set('root', 'root')), { dirty: ch(Q.P.ROOT) }),
     srow('Reset', ui.selectField('preset', [{ value: 0, label: 'off' }, ...range(1, 65).map((v) => ({ value: v, label: `${v} steps` }))], p.reset, set('reset', 'reset')),
@@ -81,7 +85,8 @@ function projectTab(p) {
     srow('Change', ui.selectField('pchange', range(1, 65).map((v) => ({ value: v, label: `${v} steps` })), p.change, set('change', 'change')),
       { dirty: ch(Q.P.CHANGE), enabled: !p.reset, title: 'The seam while the reset is off' }),
     srow('Recalled', h('span', { class: 'ro' }, Q.arrName(p.arrLast)), { title: 'The arrangement recalled last (read-only)' }),
-    srow('Playing', h('span', { class: 'ro' }, `${bpm(p.tempoNow)} BPM`), { title: 'The tempo playing (read-only)' })));
+    srow('Playing', h('span', { class: 'ro' }, `${bpm(p.tempoNow)} BPM`), { title: 'The tempo playing (read-only)' }),
+    srow('Transposed', h('span', { class: 'ro' }, p.transpose > 0 ? `+${p.transpose}` : String(p.transpose)), { title: 'The keyboard\'s transpose now (read-only)' })));
   return h('div', { class: 'sq-cols' }, proj, jacksBox(p));
 }
 
@@ -153,6 +158,7 @@ function trackBox(t, tr) {
     srow('Output', ui.selectField('tout', opts(Q.OUTPUTS), tr.output, set('output')), { dirty: ch(Q.T.OUTPUT) }),
     sender(0), sender(1),
     srow('Muted', ui.check('tmute', tr.muted, true, '', set('muted')), { dirty: ch(Q.T.MUTED) }),
+    srow('Transpose', ui.check('tfollows', tr.follows, true, 'follows', set('follows')), { dirty: ch(Q.T.FOLLOWS), title: 'It follows the keyboard\'s transpose' }),
   ];
   if (tr.machine === Q.M.PLAITS) {
     rows.push(

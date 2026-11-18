@@ -28,8 +28,8 @@ export const LANE_SIZE = 2 * STEPS;
 export const SIZE = { 4: PROJ_SIZE, 5: ARRS_SIZE, 6: TRACKS * LINES * LINE_SIZE };
 export const NONE = 0xFF;
 
-export const P = { TEMPO: 0x10, SHUFFLE: 0x12, SYNC: 0x13, CLOCK_IN: 0x14, PC_IN: 0x15, PC_OUT: 0x16, PC_CH: 0x17, SCALE: 0x18, ROOT: 0x1A, RESET: 0x1B, CHANGE: 0x1C, ARR_LAST: 0x1D, TEMPO_NOW: 0x1E, LEVELS: 0x20, JACKS: 0x30 };
-export const T = { MACHINE: 0, CHANNEL: 1, OUTPUT: 2, A_TYPE: 3, A_CC: 4, B_TYPE: 5, B_CC: 6, MUTED: 7, CHORD_CC: 8, CHORD_TRIM: 9, TIMBRE_CC: 10, TIMBRE_TRIM: 11, WINDOW: 12, PLAYING: 13, CHAIN: 14 };
+export const P = { TEMPO: 0x10, SHUFFLE: 0x12, SYNC: 0x13, CLOCK_IN: 0x14, PC_IN: 0x15, PC_OUT: 0x16, PC_CH: 0x17, SCALE: 0x18, ROOT: 0x1A, RESET: 0x1B, CHANGE: 0x1C, ARR_LAST: 0x1D, TEMPO_NOW: 0x1E, LEVELS: 0x20, CLOCK_OUT: 0x21, TRANSPOSE_CH: 0x22, TRANSPOSE: 0x23, JACKS: 0x30 };
+export const T = { MACHINE: 0, CHANNEL: 1, OUTPUT: 2, A_TYPE: 3, A_CC: 4, B_TYPE: 5, B_CC: 6, MUTED: 7, CHORD_CC: 8, CHORD_TRIM: 9, TIMBRE_CC: 10, TIMBRE_TRIM: 11, WINDOW: 12, PLAYING: 13, CHAIN: 14, FOLLOWS: 16 };
 export const A = { USED: 0, OWN_TEMPO: 1, TEMPO: 2, SET: 4, MUTES: 6, LINE: 8, CHAIN_LO: 24, CHAIN_HI: 40 };
 export const L = { HAS: 0, UNSAVED: 1, ENGINE: 2, LENGTH: 3, START: 4, OFFSET: 5, STEP: 6, DIRECTION: 7, SHUFFLE: 8, ROOT: 9, SCALE: 10, LANES: 12, FILLED: 13, IDS: 0x10 };
 
@@ -70,11 +70,13 @@ const PROJ_TABLE = table(TRACK_AT, [
   [P.TEMPO, 2, 'rw'], [P.SHUFFLE, 1, 'rw'], [P.SYNC, 1, 'rw'], [P.CLOCK_IN, 1, 'rw'], [P.PC_IN, 1, 'rw'], [P.PC_OUT, 1, 'rw'], [P.PC_CH, 1, 'rw'],
   [P.SCALE, 2, 'rw'], [P.ROOT, 1, 'rw'], [P.RESET, 1, 'rw'], [P.CHANGE, 1, 'rw'],
   [P.ARR_LAST, 1, 'ro'], [P.TEMPO_NOW, 2, 'ro'], [P.LEVELS, 1, 'rw'],
+  [P.CLOCK_OUT, 1, 'rw'], [P.TRANSPOSE_CH, 1, 'rw'], [P.TRANSPOSE, 1, 'ro'], // 0.40
   ...Array.from({ length: 8 }, (_, j) => [jackAddr(j), 2, 'rw']), // a jack's track and kind go together
 ]);
 const TRACK_TABLE = table(TRACK_SIZE, [
   ...Array.from({ length: 13 }, (_, k) => [k, 1, 'rw']),
   [T.PLAYING, 1, 'ro'], [T.CHAIN, 2, 'rw'], // the chain's first and last go together
+  [T.FOLLOWS, 1, 'rw'], // 0.40: it follows the keyboard's transpose
 ]);
 const ARR_TABLE = table(ARR_SIZE, [
   [A.USED, 1, 'rw'], [A.OWN_TEMPO, 1, 'rw'], [A.TEMPO, 2, 'rw'], [A.SET, 2, 'rw'], [A.MUTES, 2, 'rw'],
@@ -210,6 +212,16 @@ export const OUTPUTS = ['USB', 'DIN A', 'DIN B', 'none (jacks)'];
 export const SENDERS = ['off', 'CC', 'Prog change', 'Aftertouch', 'Pitch bend'];
 export const SYNCS = ['auto', 'internal', 'external'];
 export const CLOCK_INS = ['USB', 'DIN'];
+// the clock out (0.40): its outputs, bit 0 USB, 1 DIN A, 2 DIN B
+export const CLOCK_OUTS = [[0, 'off'], [1, 'USB'], [2, 'DIN A'], [4, 'DIN B'], [6, 'DIN A+B'], [7, 'all']];
+// a retrig lane value (0.40): n notes a step, a roll over the l-th length, its fade f (-8 out .. +8 in)
+export const ROLL_STEPS = [1, 2, 3, 4, 6, 8];
+export function retrigParts(v) {
+  const r = ((v % 256) + 256) % 256;
+  const f = Math.max(-8, Math.min(8, (v - r) / 256));
+  const n = r & 15;
+  return { notes: n >= 2 && n <= 8 ? n : 1, steps: ROLL_STEPS[Math.min(5, r >> 4)], fade: f };
+}
 export const PC_INS = ['off', 'USB', 'DIN'];
 export const PC_OUTS = ['off', 'USB', 'DIN A', 'DIN B'];
 export const ROOTS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -233,7 +245,7 @@ export const CHORDS = ['no chord', 'min', 'maj', 'dim', 'aug', 'dim7', 'm7b5', '
   '+m2', '+M2', '+m3', '+M3', '+4', '+b5', '+5', '+m6', '+M6', '+m7', '+M7'];
 export const PLAITS_CHORDS = ['OCT', '5', 'sus4', 'm', 'm7', 'm9', 'm11', '69', 'M9', 'M7', 'M'];
 export const GATE_VALUES = ['muted', 'plays', '1:2', '2:2', '1:3', '2:3', '3:3', '1:4', '2:4', '3:4', '4:4',
-  '90%', '75%', '50%', '25%', '10%', 'FILL', 'not FILL', '1st', 'not 1st', 'PRE', 'not PRE'];
+  '90%', '75%', '50%', '25%', '10%', 'FILL', 'not FILL', '1st', 'not 1st', 'PRE', 'not PRE', 'NEI', 'not NEI'];
 export const ENGINES = ['m303', 'zaq'];
 
 // What a machine names its senders' controls (project.c): {type, cc} -> name
@@ -258,6 +270,8 @@ export function readProject(b) {
     tempo: u16(b, P.TEMPO), shuffle: b[P.SHUFFLE], sync: b[P.SYNC], clockIn: b[P.CLOCK_IN], pcIn: b[P.PC_IN], pcOut: b[P.PC_OUT],
     pcCh: b[P.PC_CH], scale: u16(b, P.SCALE), root: b[P.ROOT], reset: b[P.RESET], change: b[P.CHANGE],
     arrLast: b[P.ARR_LAST], tempoNow: u16(b, P.TEMPO_NOW), levels: b[P.LEVELS],
+    clockOut: b[P.CLOCK_OUT] === NONE ? 0 : b[P.CLOCK_OUT], transposeCh: b[P.TRANSPOSE_CH] === NONE ? 0 : b[P.TRANSPOSE_CH],
+    transpose: b[P.TRANSPOSE] === NONE ? 0 : s8(b[P.TRANSPOSE]),
     jacks: Array.from({ length: 8 }, (_, j) => readJack(b, j)),
   };
 }
@@ -268,6 +282,7 @@ const PROJ_FIELDS = {
   tempo: [P.TEMPO, 2, 3000, 30000], shuffle: [P.SHUFFLE, 1, 0, 25], sync: [P.SYNC, 1, 0, 2], clockIn: [P.CLOCK_IN, 1, 0, 1],
   pcIn: [P.PC_IN, 1, 0, 2], pcOut: [P.PC_OUT, 1, 0, 3], pcCh: [P.PC_CH, 1, 0, 15], scale: [P.SCALE, 2, 1, 0x0FFF],
   root: [P.ROOT, 1, 0, 11], reset: [P.RESET, 1, 0, 64], change: [P.CHANGE, 1, 1, 64], levels: [P.LEVELS, 1, 0, 255],
+  clockOut: [P.CLOCK_OUT, 1, 0, 7], transposeCh: [P.TRANSPOSE_CH, 1, 0, 16],
 };
 export function setProject(b, name, v) {
   const f = PROJ_FIELDS[name];
@@ -305,6 +320,7 @@ export function readTrack(b, t) {
     aType: b[r + T.A_TYPE], aCc: b[r + T.A_CC], bType: b[r + T.B_TYPE], bCc: b[r + T.B_CC], muted: b[r + T.MUTED],
     chordCc: b[r + T.CHORD_CC], chordTrim: s8(b[r + T.CHORD_TRIM]), timbreCc: b[r + T.TIMBRE_CC], timbreTrim: s8(b[r + T.TIMBRE_TRIM]),
     window: b[r + T.WINDOW], playing: b[r + T.PLAYING], chain: lo === NONE || hi === NONE ? null : [lo, hi],
+    follows: b[r + T.FOLLOWS] === NONE ? 1 : b[r + T.FOLLOWS],
   };
 }
 // [offset, min, max]; trims are signed bytes
@@ -312,7 +328,7 @@ const TRACK_FIELDS = {
   machine: [T.MACHINE, 0, 7], channel: [T.CHANNEL, 0, 15], output: [T.OUTPUT, 0, 3],
   aType: [T.A_TYPE, 0, 4], aCc: [T.A_CC, 0, 127], bType: [T.B_TYPE, 0, 4], bCc: [T.B_CC, 0, 127], muted: [T.MUTED, 0, 1],
   chordCc: [T.CHORD_CC, 0, 127], chordTrim: [T.CHORD_TRIM, -20, 20], timbreCc: [T.TIMBRE_CC, 0, 128], timbreTrim: [T.TIMBRE_TRIM, -20, 20],
-  window: [T.WINDOW, 0, 3],
+  window: [T.WINDOW, 0, 3], follows: [T.FOLLOWS, 0, 1],
 };
 export function setTrack(b, t, name, v) {
   const r = trackAddr(t);
@@ -446,7 +462,15 @@ export function laneCell(id, v, ctx = {}) {
     case LANE.NOTE_LEN: return { t: NOTE_LENS[v] ?? String(v), title: NOTE_LENS[v] ?? String(v), dim: v === 2 };
     case LANE.DELAY: return { t: v ? signed(v) : '', title: `${signed(v)} ticks (120 a 16th)`, dim: !v };
     case LANE.SKIP: return { t: v ? 'skip' : '', title: v ? 'skipped' : 'plays', dim: !v };
-    case LANE.RETRIG: return { t: v >= 2 ? `×${v}` : '', title: v >= 2 ? `${v} retrigs` : 'one', dim: v < 2 };
+    case LANE.RETRIG: {
+      // 0.40: notes a step, a roll's length, its fade
+      const r = retrigParts(v);
+      if (r.notes === 1 && r.steps === 1 && !r.fade) return { t: '', title: 'one', dim: true };
+      const t = `×${r.notes}` + (r.steps > 1 ? ` ${r.steps}st` : '') + (r.fade ? (r.fade > 0 ? ` ↗${r.fade}` : ` ↘${-r.fade}`) : '');
+      const title = `${r.notes} a step` + (r.steps > 1 ? `, a roll over ${r.steps} steps` : '') +
+        (r.fade ? `, fading ${r.fade > 0 ? 'in' : 'out'} ${Math.abs(r.fade)}` : '');
+      return { t, title, dim: false };
+    }
     case LANE.STEP_LEN: return { t: HALVES[v] ?? String(v), title: v ? `${HALVES[v] ?? v} step` : 'a whole step', dim: !v };
     case LANE.PITCH: {
       const t = knights ? (v - 60 > 0 ? `+${v - 60}` : String(v - 60)) : v >= 0 && v < 128 ? noteName(v) : String(v);
