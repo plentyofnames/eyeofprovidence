@@ -22,7 +22,7 @@ export function freshProject() {
   b.set([0, 0, 0], Q.P.CLOCK_OUT); // 0.40: clock out off, transpose off, none now
   for (let j = 0; j < 8; j++) b.set([NONE, 0], Q.jackAddr(j));
   // a fresh unit's tracks: track n on channel n, off, USB, CC 74 and 71, chord CC 20, TIMBRE CC 21, 1 s
-  for (let t = 0; t < Q.TRACKS; t++) b.set([Q.M.OFF, t, 0, 1, 74, 1, 71, 0, 20, 0, 21, 0, 2, 0, NONE, NONE, 1], Q.trackAddr(t));
+  for (let t = 0; t < Q.TRACKS; t++) b.set([Q.M.OFF, t, 0, 1, 74, 1, 71, 0, 20, 0, 21, 0, 2, 0, NONE, NONE, 0], Q.trackAddr(t));
   return b;
 }
 export function unusedArr(b, a) {

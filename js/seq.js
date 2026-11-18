@@ -320,7 +320,7 @@ export function readTrack(b, t) {
     aType: b[r + T.A_TYPE], aCc: b[r + T.A_CC], bType: b[r + T.B_TYPE], bCc: b[r + T.B_CC], muted: b[r + T.MUTED],
     chordCc: b[r + T.CHORD_CC], chordTrim: s8(b[r + T.CHORD_TRIM]), timbreCc: b[r + T.TIMBRE_CC], timbreTrim: s8(b[r + T.TIMBRE_TRIM]),
     window: b[r + T.WINDOW], playing: b[r + T.PLAYING], chain: lo === NONE || hi === NONE ? null : [lo, hi],
-    follows: b[r + T.FOLLOWS] === NONE ? 1 : b[r + T.FOLLOWS],
+    follows: b[r + T.FOLLOWS] === NONE ? 0 : b[r + T.FOLLOWS],
   };
 }
 // [offset, min, max]; trims are signed bytes

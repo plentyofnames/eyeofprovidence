@@ -1356,12 +1356,13 @@ test('sequencer 0.40: clock out, the transpose, a track that follows it; retrig 
   await dev.write(Q.P.CLOCK_OUT, [6, 3, 9], Q.SP.PROJECT); // DIN A+B, channel 3, the transpose (read-only)
   const p = Q.readProject(mock.seq.proj);
   assert(p.clockOut === 6 && p.transposeCh === 3 && p.transpose === 0, 'clock out and the channel taken, the transpose read-only');
-  await dev.write(Q.trackAddr(2) + Q.T.FOLLOWS, [0], Q.SP.PROJECT);
-  eq(Q.readTrack(mock.seq.proj, 2).follows, 0, 'TR3 doesn\'t follow it');
+  eq(Q.readTrack(mock.seq.proj, 2).follows, 0, 'tracks fixed at first');
+  await dev.write(Q.trackAddr(2) + Q.T.FOLLOWS, [1], Q.SP.PROJECT);
+  eq(Q.readTrack(mock.seq.proj, 2).follows, 1, 'TR3 follows it');
   const img = Uint8Array.from(mock.seq.proj);
   Q.setProject(img, 'clockOut', 9);
-  Q.setTrack(img, 2, 'follows', 1);
-  assert(img[Q.P.CLOCK_OUT] === 7 && Q.readTrack(img, 2).follows === 1, 'set: clamped to all; follows again');
+  Q.setTrack(img, 2, 'follows', 0);
+  assert(img[Q.P.CLOCK_OUT] === 7 && Q.readTrack(img, 2).follows === 0, 'set: clamped to all; fixed again');
   eq(Q.fieldAt(Q.SP.PROJECT, Q.P.TRANSPOSE).kind, 'ro', 'the transpose now: read-only');
   const r = Q.retrigParts(2 + 16 * 3 - 256 * 5);
   assert(r.notes === 2 && r.steps === 4 && r.fade === -5, '2 a step over 4 steps, fading out 5');
