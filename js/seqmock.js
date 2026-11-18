@@ -22,7 +22,10 @@ export function freshProject() {
   b.set([0, 0, 0], Q.P.CLOCK_OUT); // 0.40: clock out off, transpose off, none now
   for (let j = 0; j < 8; j++) b.set([NONE, 0], Q.jackAddr(j));
   // a fresh unit's tracks: track n on channel n, off, USB, CC 74 and 71, chord CC 20, TIMBRE CC 21, 1 s
-  for (let t = 0; t < Q.TRACKS; t++) b.set([Q.M.OFF, t, 0, 1, 74, 1, 71, 0, 20, 0, 21, 0, 2, 0, NONE, NONE, 0], Q.trackAddr(t));
+  for (let t = 0; t < Q.TRACKS; t++) {
+    b.set([Q.M.OFF, t, 0, 1, 74, 1, 71, 0, 20, 0, 21, 0, 2, 0, NONE, NONE, 0], Q.trackAddr(t));
+    for (let k = 0; k < 6; k++) b.set([1, 16 + k], Q.trackAddr(t) + Q.T.CC_SENDERS + 2 * k); // 0.41: CC 3-8 send CC 16-21
+  }
   return b;
 }
 export function unusedArr(b, a) {
@@ -143,7 +146,7 @@ export class SeqUnit {
     const p = this.proj;
     const has = (k) => covers(addr, len, r + k);
     const v = (k) => src[r + k - addr];
-    if (has(Q.T.MACHINE) && v(Q.T.MACHINE) < 8 && v(Q.T.MACHINE) !== p[r]) {
+    if (has(Q.T.MACHINE) && v(Q.T.MACHINE) < 9 && v(Q.T.MACHINE) !== p[r]) {
       p[r] = v(Q.T.MACHINE);
       const own = OWN_CTLS[p[r]];
       for (let w = 0; own && w < 2; w++) { // a sender that is on and not one of its controls becomes its own
@@ -170,6 +173,12 @@ export class SeqUnit {
     }
     if (has(Q.T.WINDOW) && v(Q.T.WINDOW) < 4) p[r + Q.T.WINDOW] = v(Q.T.WINDOW);
     if (has(Q.T.FOLLOWS) && v(Q.T.FOLLOWS) <= 1) p[r + Q.T.FOLLOWS] = v(Q.T.FOLLOWS);
+    for (let k = 0; k < 6; k++) { // 0.41: a CC machine's CC 3-8, pairs
+      const o = Q.T.CC_SENDERS + 2 * k;
+      const type = has(o) ? v(o) : p[r + o];
+      const num = has(o + 1) ? v(o + 1) : p[r + o + 1];
+      if ((has(o) || has(o + 1)) && type < 5 && num < 128) p.set([type, num], r + o);
+    }
     {
       const lo = has(Q.T.CHAIN) ? v(Q.T.CHAIN) : p[r + Q.T.CHAIN];
       const hi = has(Q.T.CHAIN + 1) ? v(Q.T.CHAIN + 1) : p[r + Q.T.CHAIN + 1];

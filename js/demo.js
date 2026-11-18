@@ -168,6 +168,8 @@ export function demoSequencer() {
   track(1, { machine: Q.M.GENERIC, output: 1, aType: 1, aCc: 1, bType: 0 });
   track(2, { machine: Q.M.KNIGHTS, aCc: 16, bCc: 17 });
   track(3, { machine: Q.M.PLAITS, aType: 0, bType: 0, chordTrim: -2, timbreTrim: 3, muted: 1 });
+  track(4, { machine: Q.M.CC, channel: 5, aType: 1, aCc: 74, bType: 1, bCc: 71 }); // 0.41: a CC machine
+  Q.setCcSender(p, 4, 4, 4, 0); // its CC 5: pitch bend
 
   const L = Q.LANE;
   const lines = new Map();
@@ -200,6 +202,11 @@ export function demoSequencer() {
   const pc = { 0: [57, 3], 4: [57, 4 + 32], 8: [53, 9], 12: [55, 10 + 64] };
   const p4 = (k, d) => Array.from({ length: 16 }, (_, i) => (pc[i] ? pc[i][k] : d));
   put(3, 0, { engine: 1 }, [[L.MUTE, on([0, 4, 8, 12])], [L.NOTE_LEN, new Array(16).fill(8)], [L.PITCH, p4(0, 60)], [L.CHORD, p4(1, 0)]]);
+  // track 5, the CC machine: a filter sweep that glides, resonance on the beats, a bend now and then
+  const sweep = Array.from({ length: 16 }, (_, i) => 20 + 6 * i + (i % 4 === 3 ? 256 : 0));
+  const reso = Array.from({ length: 16 }, (_, i) => (i % 4 === 0 ? 100 : 128));
+  const bend = Array.from({ length: 16 }, (_, i) => (i === 6 ? 96 : i === 7 ? 64 : 128));
+  put(4, 0, { engine: 2 }, [[L.MUTE, new Array(16).fill(1)], [L.CTRL_A, sweep], [L.CTRL_B, reso], [26, bend], [L.DELAY, new Array(16).fill(0)]]);
 
   const arrs = freshArrs();
   const arr = (a, f, parts) => {

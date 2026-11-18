@@ -146,7 +146,7 @@ function trackBox(t, tr) {
     const type = w ? tr.bType : tr.aType;
     const cc = w ? tr.bCc : tr.aCc;
     const name = Q.controlName(tr.machine, type, cc);
-    return srow(w ? 'CTRL β' : 'CTRL α', [
+    return srow(tr.machine === Q.M.CC ? `CC ${w + 1}` : w ? 'CTRL β' : 'CTRL α', [
       ui.selectField(`ts${w}`, opts(Q.SENDERS), type, set(w ? 'bType' : 'aType')),
       type === 1 ? ui.numField(`tc${w}`, cc, 0, 127, set(w ? 'bCc' : 'aCc')) : null,
       name ? h('span', { class: 'hint' }, name) : null,
@@ -168,6 +168,17 @@ function trackBox(t, tr) {
       srow('TIMBRE trim', ui.numField('tttrim', tr.timbreTrim, -20, 20, set('timbreTrim'), tr.timbreCc === 128), { dirty: ch(Q.T.TIMBRE_TRIM), enabled: tr.timbreCc !== 128, hint: '±20' }));
   }
   if (tr.machine === Q.M.KNIGHTS) rows.push(srow('TIME', ui.selectField('twin', opts(Q.WINDOWS), tr.window, set('window')), { dirty: ch(Q.T.WINDOW), title: 'The Typhoon\'s TIME window' }));
+  if (tr.machine === Q.M.CC) {
+    // a CC machine's CC 3-8 (0.41): what each sends
+    tr.ccSenders.forEach((x, j) => {
+      const k = j + 2;
+      const put = (type, cc) => ctx.edit(() => Q.setCcSender(img, t, k, type, cc), { key: `t${t}cc${k}`, label: `track ${t + 1} CC ${k + 1}` });
+      rows.push(srow(`CC ${k + 1}`, [
+        ui.selectField(`tcs${k}`, opts(Q.SENDERS), x.type, (v) => put(v, x.cc)),
+        x.type === 1 ? ui.numField(`tcn${k}`, x.cc, 0, 127, (v) => put(x.type, v)) : null,
+      ], { dirty: ch(Q.T.CC_SENDERS + 2 * j, 2) }));
+    });
+  }
   rows.push(srow('Playing', h('span', { class: 'ro' }, Q.lineName(tr.playing)), { title: 'Read-only' }));
   rows.push(chainRow('tchain', tr.chain, (v) => set('chain')(v), ch(Q.T.CHAIN, 2)));
   return box(`Track ${t + 1}`, h('div', { class: 'fields' }, rows));

@@ -1116,7 +1116,7 @@ test('sequencer: the fields byte by byte (writable, read-only, two bytes)', () =
   assert(Q.writable(4, 0x20) && Q.writable(4, 0x21) && Q.writable(4, 0x22) && !Q.writable(4, 0x23) && !Q.writable(4, 0x24) && !Q.writable(4, 0x40), 'levels, clock out, transpose (0.40); the transpose now read-only; FF bytes');
   assert(f(4, 0x37).start === 0x36 && f(4, 0x37).size === 2, 'a jack: track and kind together');
   const t5 = Q.trackAddr(5);
-  assert(Q.writable(4, t5) && Q.writable(4, t5 + 12) && !Q.writable(4, t5 + 13) && Q.writable(4, t5 + 16) && !Q.writable(4, t5 + 17), 'a track: 0-12, the chain, follows (0.40); not the line playing');
+  assert(Q.writable(4, t5) && Q.writable(4, t5 + 12) && !Q.writable(4, t5 + 13) && Q.writable(4, t5 + 16) && Q.writable(4, t5 + 17) && Q.writable(4, t5 + 28) && !Q.writable(4, t5 + 29), 'a track: 0-12, the chain, follows (0.40), CC 3-8 senders (0.41); not the line playing');
   assert(f(4, t5 + 15).start === t5 + 14 && f(4, t5 + 15).size === 2, 'a track\'s chain: 2 bytes');
   assert(f(5, 64 * 9 + 3).start === 64 * 9 + 2 && f(5, 64 * 9 + 7).start === 64 * 9 + 6, 'tempo, set, mutes: 2 bytes');
   assert(Q.writable(5, 64 * 9 + 55) && !Q.writable(5, 64 * 9 + 56), 'arrangement bytes 56-63: FF');
@@ -1372,6 +1372,26 @@ test('sequencer 0.40: clock out, the transpose, a track that follows it; retrig 
   eq(Q.laneCell(Q.LANE.RETRIG, 0).dim, true, 'one: resting');
   eq(Q.GATE_VALUES[22], 'NEI', 'NEI');
   eq(Q.GATE_VALUES[23], 'not NEI', 'not NEI');
+  dev.close();
+});
+
+test('sequencer 0.41: the CC machine: machine 8, CC 3-8 senders as pairs, its lanes named and read as CTRL', async () => {
+  const mock = seqMock();
+  const dev = connect(mock);
+  await dev.write(Q.trackAddr(6), [Q.M.CC], Q.SP.PROJECT);
+  let tr = Q.readTrack(mock.seq.proj, 6);
+  assert(tr.machine === Q.M.CC && tr.ccSenders[0].type === 1 && tr.ccSenders[0].cc === 16 && tr.ccSenders[5].cc === 21, 'CC 3-8 send CC 16-21 at first');
+  await dev.write(Q.trackAddr(6) + Q.T.CC_SENDERS + 2, [4, 0], Q.SP.PROJECT); // CC 4: pitch bend
+  tr = Q.readTrack(mock.seq.proj, 6);
+  eq(tr.ccSenders[1].type, 4, 'CC 4 sends pitch bend');
+  const img = Uint8Array.from(mock.seq.proj);
+  Q.setCcSender(img, 6, 7, 1, 200);
+  eq(Q.readTrack(img, 6).ccSenders[5].cc, 127, 'set: clamped');
+  eq(Q.fieldAt(Q.SP.PROJECT, Q.trackAddr(6) + Q.T.CC_SENDERS + 1).start, Q.trackAddr(6) + Q.T.CC_SENDERS, 'a sender: one field of two bytes');
+  eq(Q.laneName(24), 'CC 3', 'lane 24: CC 3');
+  eq(Q.laneName(Q.LANE.CTRL_A, { machine: Q.M.CC }), 'CC 1', 'CTRL alpha on a CC machine: CC 1');
+  eq(Q.laneCell(29, 64 + 256).t, '64↗', 'CC 8 at 64, gliding');
+  eq(Q.MACHINES[Q.M.CC], 'CC machine', 'its name');
   dev.close();
 });
 

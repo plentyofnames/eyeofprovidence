@@ -29,7 +29,7 @@ export const SIZE = { 4: PROJ_SIZE, 5: ARRS_SIZE, 6: TRACKS * LINES * LINE_SIZE 
 export const NONE = 0xFF;
 
 export const P = { TEMPO: 0x10, SHUFFLE: 0x12, SYNC: 0x13, CLOCK_IN: 0x14, PC_IN: 0x15, PC_OUT: 0x16, PC_CH: 0x17, SCALE: 0x18, ROOT: 0x1A, RESET: 0x1B, CHANGE: 0x1C, ARR_LAST: 0x1D, TEMPO_NOW: 0x1E, LEVELS: 0x20, CLOCK_OUT: 0x21, TRANSPOSE_CH: 0x22, TRANSPOSE: 0x23, JACKS: 0x30 };
-export const T = { MACHINE: 0, CHANNEL: 1, OUTPUT: 2, A_TYPE: 3, A_CC: 4, B_TYPE: 5, B_CC: 6, MUTED: 7, CHORD_CC: 8, CHORD_TRIM: 9, TIMBRE_CC: 10, TIMBRE_TRIM: 11, WINDOW: 12, PLAYING: 13, CHAIN: 14, FOLLOWS: 16 };
+export const T = { MACHINE: 0, CHANNEL: 1, OUTPUT: 2, A_TYPE: 3, A_CC: 4, B_TYPE: 5, B_CC: 6, MUTED: 7, CHORD_CC: 8, CHORD_TRIM: 9, TIMBRE_CC: 10, TIMBRE_TRIM: 11, WINDOW: 12, PLAYING: 13, CHAIN: 14, FOLLOWS: 16, CC_SENDERS: 17 };
 export const A = { USED: 0, OWN_TEMPO: 1, TEMPO: 2, SET: 4, MUTES: 6, LINE: 8, CHAIN_LO: 24, CHAIN_HI: 40 };
 export const L = { HAS: 0, UNSAVED: 1, ENGINE: 2, LENGTH: 3, START: 4, OFFSET: 5, STEP: 6, DIRECTION: 7, SHUFFLE: 8, ROOT: 9, SCALE: 10, LANES: 12, FILLED: 13, IDS: 0x10 };
 
@@ -77,6 +77,7 @@ const TRACK_TABLE = table(TRACK_SIZE, [
   ...Array.from({ length: 13 }, (_, k) => [k, 1, 'rw']),
   [T.PLAYING, 1, 'ro'], [T.CHAIN, 2, 'rw'], // the chain's first and last go together
   [T.FOLLOWS, 1, 'rw'], // 0.40: it follows the keyboard's transpose
+  ...Array.from({ length: 6 }, (_, k) => [T.CC_SENDERS + 2 * k, 2, 'rw']), // 0.41: a CC machine's CC 3-8, a type and a CC each
 ]);
 const ARR_TABLE = table(ARR_SIZE, [
   [A.USED, 1, 'rw'], [A.OWN_TEMPO, 1, 'rw'], [A.TEMPO, 2, 'rw'], [A.SET, 2, 'rw'], [A.MUTES, 2, 'rw'],
@@ -204,10 +205,10 @@ export function changedBytes(space, img, dev, base = 0) {
 
 // ---------------------------------------------------------------- names and value lists
 
-export const MACHINES = ['M303', 'TD-3', 'Generic', 'Plaits Chords', 'off', 'TX81Z', 'Proteus 2000', 'Knights Sampler'];
-export const MACHINE_SHORT = ['M303', 'TD-3', 'Generic', 'Plaits', 'off', 'TX81Z', 'P2K', 'Knights'];
-export const MACHINE_ORDER = [4, 2, 0, 3, 1, 5, 6, 7]; // as the MODE knob runs
-export const M = { M303: 0, TD3: 1, GENERIC: 2, PLAITS: 3, OFF: 4, TX81Z: 5, P2K: 6, KNIGHTS: 7 };
+export const MACHINES = ['M303', 'TD-3', 'Generic', 'Plaits Chords', 'off', 'TX81Z', 'Proteus 2000', 'Knights Sampler', 'CC machine'];
+export const MACHINE_SHORT = ['M303', 'TD-3', 'Generic', 'Plaits', 'off', 'TX81Z', 'P2K', 'Knights', 'CC'];
+export const MACHINE_ORDER = [4, 2, 0, 3, 1, 5, 6, 7, 8]; // as the MODE knob runs
+export const M = { M303: 0, TD3: 1, GENERIC: 2, PLAITS: 3, OFF: 4, TX81Z: 5, P2K: 6, KNIGHTS: 7, CC: 8 };
 export const OUTPUTS = ['USB', 'DIN A', 'DIN B', 'none (jacks)'];
 export const SENDERS = ['off', 'CC', 'Prog change', 'Aftertouch', 'Pitch bend'];
 export const SYNCS = ['auto', 'internal', 'external'];
@@ -246,7 +247,7 @@ export const CHORDS = ['no chord', 'min', 'maj', 'dim', 'aug', 'dim7', 'm7b5', '
 export const PLAITS_CHORDS = ['OCT', '5', 'sus4', 'm', 'm7', 'm9', 'm11', '69', 'M9', 'M7', 'M'];
 export const GATE_VALUES = ['muted', 'plays', '1:2', '2:2', '1:3', '2:3', '3:3', '1:4', '2:4', '3:4', '4:4',
   '90%', '75%', '50%', '25%', '10%', 'FILL', 'not FILL', '1st', 'not 1st', 'PRE', 'not PRE', 'NEI', 'not NEI'];
-export const ENGINES = ['m303', 'zaq'];
+export const ENGINES = ['m303', 'zaq', 'cc'];
 
 // What a machine names its senders' controls (project.c): {type, cc} -> name
 const CTL_NAMES = {
@@ -321,15 +322,26 @@ export function readTrack(b, t) {
     chordCc: b[r + T.CHORD_CC], chordTrim: s8(b[r + T.CHORD_TRIM]), timbreCc: b[r + T.TIMBRE_CC], timbreTrim: s8(b[r + T.TIMBRE_TRIM]),
     window: b[r + T.WINDOW], playing: b[r + T.PLAYING], chain: lo === NONE || hi === NONE ? null : [lo, hi],
     follows: b[r + T.FOLLOWS] === NONE ? 0 : b[r + T.FOLLOWS],
+    // a CC machine's CC 3-8 (0.41): what each sends
+    ccSenders: Array.from({ length: 6 }, (_, k) => ({
+      type: b[r + T.CC_SENDERS + 2 * k] === NONE ? 1 : b[r + T.CC_SENDERS + 2 * k],
+      cc: b[r + T.CC_SENDERS + 2 * k + 1] === NONE ? 16 + k : b[r + T.CC_SENDERS + 2 * k + 1],
+    })),
   };
 }
 // [offset, min, max]; trims are signed bytes
 const TRACK_FIELDS = {
-  machine: [T.MACHINE, 0, 7], channel: [T.CHANNEL, 0, 15], output: [T.OUTPUT, 0, 3],
+  machine: [T.MACHINE, 0, 8], channel: [T.CHANNEL, 0, 15], output: [T.OUTPUT, 0, 3],
   aType: [T.A_TYPE, 0, 4], aCc: [T.A_CC, 0, 127], bType: [T.B_TYPE, 0, 4], bCc: [T.B_CC, 0, 127], muted: [T.MUTED, 0, 1],
   chordCc: [T.CHORD_CC, 0, 127], chordTrim: [T.CHORD_TRIM, -20, 20], timbreCc: [T.TIMBRE_CC, 0, 128], timbreTrim: [T.TIMBRE_TRIM, -20, 20],
   window: [T.WINDOW, 0, 3], follows: [T.FOLLOWS, 0, 1],
 };
+// A CC machine's CC k's sender (k 2-7; 0 and 1 are CTRL alpha and beta's: setTrack aType ...)
+export function setCcSender(b, t, k, type, cc) {
+  const at = trackAddr(t) + T.CC_SENDERS + 2 * (k - 2);
+  b[at] = clamp(type, 0, 4);
+  b[at + 1] = clamp(cc, 0, 127);
+}
 export function setTrack(b, t, name, v) {
   const r = trackAddr(t);
   if (name === 'chain') return setChain(b, r + T.CHAIN, r + T.CHAIN + 1, v);
@@ -420,11 +432,13 @@ export const inLoop = (h, i) => (i - h.start + STEPS) % STEPS < h.length;
 
 // ---------------------------------------------------------------- lanes, decoded for the grid
 
-export const LANE = { MUTE: 1, GATE: 2, NOTE_LEN: 3, DELAY: 4, SKIP: 5, RETRIG: 8, STEP_LEN: 9, PITCH: 16, VELO: 17, ACCENT: 18, SLIDE: 19, CHORD: 20, CTRL_A: 21, CTRL_B: 22, REC: 23 };
-const LANE_NAMES = { 1: 'MUTE', 2: 'LENGTH', 3: 'LENGTH', 4: 'DELAY', 5: 'SKIP', 8: 'RETRIG', 9: 'STEP LEN', 16: 'PITCH', 17: 'VELO', 18: 'ACCENT', 19: 'SLIDE', 20: 'CHORD', 21: 'CTRL α', 22: 'CTRL β', 23: 'REC' };
+export const LANE = { MUTE: 1, GATE: 2, NOTE_LEN: 3, DELAY: 4, SKIP: 5, RETRIG: 8, STEP_LEN: 9, PITCH: 16, VELO: 17, ACCENT: 18, SLIDE: 19, CHORD: 20, CTRL_A: 21, CTRL_B: 22, REC: 23, CC3: 24, CC8: 29 };
+const LANE_NAMES = { 1: 'MUTE', 2: 'LENGTH', 3: 'LENGTH', 4: 'DELAY', 5: 'SKIP', 8: 'RETRIG', 9: 'STEP LEN', 16: 'PITCH', 17: 'VELO', 18: 'ACCENT', 19: 'SLIDE', 20: 'CHORD', 21: 'CTRL α', 22: 'CTRL β', 23: 'REC',
+  24: 'CC 3', 25: 'CC 4', 26: 'CC 5', 27: 'CC 6', 28: 'CC 7', 29: 'CC 8' };
 export const laneKnown = (id) => id in LANE_NAMES;
 export function laneName(id, ctx = {}) {
   if (id === LANE.SLIDE && ctx.engine === 1) return 'GLIDE';
+  if ((id === LANE.CTRL_A || id === LANE.CTRL_B) && ctx.machine === M.CC) return id === LANE.CTRL_A ? 'CC 1' : 'CC 2'; // 0.41
   return LANE_NAMES[id] ?? `lane ${id}`;
 }
 
@@ -483,6 +497,7 @@ export function laneCell(id, v, ctx = {}) {
       const t = plaits ? plaitsLabel(v) : v ? chordLabel(v) : '';
       return { t, title: t || 'no chord', dim: !v };
     }
+    case 24: case 25: case 26: case 27: case 28: case 29: // a CC machine's CC 3-8 (0.41), as CTRL's
     case LANE.CTRL_A:
     case LANE.CTRL_B: {
       const glide = v >= 256;
