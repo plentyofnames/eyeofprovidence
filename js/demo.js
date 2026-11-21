@@ -143,11 +143,13 @@ export function demoImage() {
 
 // ---------------------------------------------------------------- the demo's sequencer (spaces 4-6)
 
-// A small project for the demo BCR32 (0.39): an M303 acid line with slides and accents on track 1
+// A small project for the demo BCR32 (0.41): an M303 acid line with slides and accents on track 1
 // (three lines, a chain over the first two), a Generic chord line on track 2, a Knights Sampler on
-// track 3 recording on its first step, Plaits Chords on track 4 (muted), tracks 5-16 off as a
-// fresh unit has them; three arrangements; the jacks on tracks 1 and 3.
-export function demoSequencer() {
+// track 3 recording on its first step, Plaits Chords on track 4 (muted), a CC machine on track 5
+// (0.41 on: left off for an older fw), tracks 6-16 off as a fresh unit has them; three
+// arrangements; the jacks on tracks 1 and 3.
+export function demoSequencer(fw = [0, 41]) {
+  const cc = Q.fwHas(fw, 41);
   const p = freshProject();
   Q.setProject(p, 'tempo', 12400);
   Q.setProject(p, 'shuffle', 4);
@@ -168,8 +170,10 @@ export function demoSequencer() {
   track(1, { machine: Q.M.GENERIC, output: 1, aType: 1, aCc: 1, bType: 0 });
   track(2, { machine: Q.M.KNIGHTS, aCc: 16, bCc: 17 });
   track(3, { machine: Q.M.PLAITS, aType: 0, bType: 0, chordTrim: -2, timbreTrim: 3, muted: 1 });
-  track(4, { machine: Q.M.CC, channel: 5, aType: 1, aCc: 74, bType: 1, bCc: 71 }); // 0.41: a CC machine
-  Q.setCcSender(p, 4, 4, 4, 0); // its CC 5: pitch bend
+  if (cc) {
+    track(4, { machine: Q.M.CC, channel: 5, aType: 1, aCc: 74, bType: 1, bCc: 71 });
+    Q.setCcSender(p, 4, 4, 4, 0); // its CC 5: pitch bend
+  }
 
   const L = Q.LANE;
   const lines = new Map();
@@ -206,7 +210,7 @@ export function demoSequencer() {
   const sweep = Array.from({ length: 16 }, (_, i) => 20 + 6 * i + (i % 4 === 3 ? 256 : 0));
   const reso = Array.from({ length: 16 }, (_, i) => (i % 4 === 0 ? 100 : 128));
   const bend = Array.from({ length: 16 }, (_, i) => (i === 6 ? 96 : i === 7 ? 64 : 128));
-  put(4, 0, { engine: 2 }, [[L.MUTE, new Array(16).fill(1)], [L.CTRL_A, sweep], [L.CTRL_B, reso], [26, bend], [L.DELAY, new Array(16).fill(0)]]);
+  if (cc) put(4, 0, { engine: 2 }, [[L.MUTE, new Array(16).fill(1)], [L.CTRL_A, sweep], [L.CTRL_B, reso], [26, bend], [L.DELAY, new Array(16).fill(0)]]);
 
   const arrs = freshArrs();
   const arr = (a, f, parts) => {
@@ -221,7 +225,7 @@ export function demoSequencer() {
   arr(1, { tempo: 12800 }, [{ line: 2 }, { line: 1 }, { line: 0, muted: 1 }]);
   arr(2, {}, [{ line: 1 }]);
   p[Q.P.ARR_LAST] = 0;
-  const unit = new SeqUnit({ proj: p, arrs, lines });
+  const unit = new SeqUnit({ fw, proj: p, arrs, lines });
   unit._tempoNow();
   return unit;
 }

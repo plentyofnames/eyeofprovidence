@@ -2,21 +2,24 @@
 // the lines read so far, each with what the BCR32 holds as its baseline. Edits pile up here
 // (collect, then Send): Send writes the changed fields (seqChunks), Read reads again and keeps
 // the fields edited here, Discard goes back to the baseline. History covers the bytes through
-// regions(), keyed past the controller image's 4 KB.
+// regions(), keyed past the controller image's 4 KB. The reads and Send take a Device (device.js).
 
 import * as Q from './seq.js';
 
 export const KEY = { PROJ: 0x10000, ARRS: 0x20000, LINE: 0x100000 };
 const LINE_KEY_SIZE = 16; // a line's bytes an edit can touch: its settings, in the head's first 16
+const OWN_ECHO_MS = 2000; // a 37 this soon after the editor's own Send is its echo (at most one a second)
 
 export class Region {
-  // span: the bytes an edit can change, from the start (a line: its head)
-  constructor(space, size, base = 0, span = size) {
+  // span: the bytes an edit can change, from the start (a line: its head); ctx: the store's {fw}
+  constructor(space, size, base = 0, span = size, ctx = { fw: null }) {
     this.space = space;
     this.base = base; // its first byte's address in the space
     this.span = span;
+    this.ctx = ctx;
     this.img = new Uint8Array(size).fill(0xFF); // never replaced: History keeps a reference
     this.dev = null; // what the BCR32 holds, as last read (or written)
+    this.conn = null; // what it held when the editor connected (as first read or written since)
   }
 
   get loaded() {
@@ -24,37 +27,44 @@ export class Region {
   }
 
   // A read of data at off: the BCR32's bytes, except the fields edited here (they differ from
-  // what it held before), which stay as changes to send. Returns how many bytes were kept.
+  // what it held before), which stay as changes to send; of a mask (the jacks' levels, the tracks
+  // an arrangement sets or mutes) only the bits edited here. A field the unit's firmware doesn't
+  // have isn't kept. Returns how many bytes differ from the unit's now.
   fromDevice(off, data) {
     if (!this.dev) this.dev = Uint8Array.from(this.img);
     const end = off + data.length;
-    const keep = new Uint8Array(data.length);
+    const keep = new Uint8Array(data.length); // the bits kept, a byte at a time
     for (let i = off; i < end;) {
       const f = Q.fieldAt(this.space, this.base + i);
       const s = f.start - this.base;
-      const edited = f.kind === 'rw' && Q.changedRange(this.img, this.dev, s, f.size);
-      for (let k = Math.max(s, off); k < Math.min(s + f.size, end); k++) keep[k - off] = edited ? 1 : 0;
+      if (f.kind === 'rw' && Q.fwHas(this.ctx.fw, f.since) && Q.changedRange(this.img, this.dev, s, f.size)) {
+        for (let k = Math.max(s, off); k < Math.min(s + f.size, end); k++) keep[k - off] = f.bits ? this.img[k] ^ this.dev[k] : 0xFF;
+      }
       i = s + f.size;
     }
     let kept = 0;
     for (let k = 0; k < data.length; k++) {
       this.dev[off + k] = data[k];
-      if (keep[k]) kept += this.img[off + k] !== data[k] ? 1 : 0;
-      else this.img[off + k] = data[k];
+      this.img[off + k] = (data[k] & ~keep[k]) | (this.img[off + k] & keep[k]);
+      if (this.img[off + k] !== data[k]) kept++;
     }
+    this.conn ??= Uint8Array.from(this.dev);
     return kept;
   }
 
   // A WRITE answered 0: the BCR32 holds these bytes now (a read back says what it took).
   written(off, data) {
-    this.dev?.set(data, off);
+    if (!this.dev) return;
+    this.conn ??= Uint8Array.from(this.dev);
+    this.dev.set(data, off);
   }
 
   chunks() {
-    return this.dev ? Q.seqChunks(this.space, this.img.subarray(0, this.span), this.dev.subarray(0, this.span), { base: this.base }) : [];
+    return this.dev ? Q.seqChunks(this.space, this.img.subarray(0, this.span), this.dev.subarray(0, this.span), { base: this.base, fw: this.ctx.fw }) : [];
   }
+  // What Send would write here, in bytes
   dirtyBytes() {
-    return this.dev ? Q.changedBytes(this.space, this.img.subarray(0, this.span), this.dev.subarray(0, this.span), this.base) : 0;
+    return this.chunks().reduce((n, c) => n + c.data.length, 0);
   }
   changed(off, n = 1) {
     return Q.changedRange(this.img, this.dev, off, n);
@@ -62,41 +72,71 @@ export class Region {
   revert() {
     if (this.dev) this.img.set(this.dev);
   }
+  // Its writable fields set as `from` holds them; with test, only whether they differ
+  writableFrom(from, test = false) {
+    for (let i = 0; i < this.span;) {
+      const f = Q.fieldAt(this.space, this.base + i);
+      const s = f.start - this.base;
+      if (f.kind === 'rw' && Q.fwHas(this.ctx.fw, f.since)) {
+        if (test && Q.changedRange(this.img, from, s, f.size)) return true;
+        if (!test) this.img.set(from.subarray(s, s + f.size), s);
+      }
+      i = s + f.size;
+    }
+    return false;
+  }
 }
 
 export class SeqStore {
   constructor() {
-    this.proj = new Region(Q.SP.PROJECT, Q.PROJ_SIZE);
-    this.arrs = new Region(Q.SP.ARRS, Q.ARRS_SIZE);
+    this.ctx = { fw: null };
+    this.proj = new Region(Q.SP.PROJECT, Q.PROJ_SIZE, 0, Q.PROJ_SIZE, this.ctx);
+    this.arrs = new Region(Q.SP.ARRS, Q.ARRS_SIZE, 0, Q.ARRS_SIZE, this.ctx);
     this.lines = new Map(); // line index (64 t + n) -> Region, with .heads and .lanes read
-    this.tracks = new Map(); // t -> 'read' | 'stale': its 64 line heads
+    this.tracks = new Map(); // t -> its 64 line heads: 'read', 'stale' (changed on the unit) or 'reread' (a Read)
+    this.readOnly = false; // space 4's head isn't the layout this editor knows (seq.js headOk)
+    this.ownUntil = 0; // a 37 before then is the echo of the editor's own Send
+  }
+
+  // The firmware of the unit read last, [major, minor]: what it lacks is neither shown nor sent.
+  get fw() {
+    return this.ctx.fw;
+  }
+  set fw(v) {
+    this.ctx.fw = v;
   }
 
   get loaded() {
     return this.proj.loaded;
   }
 
+  // A new link: what the unit holds is "as connected" again, as read from now on.
+  connected(fw) {
+    this.fw = fw;
+    for (const r of this.all()) r.conn = null;
+  }
+
   line(t, n) {
     const i = Q.lineIndex(t, n);
     let r = this.lines.get(i);
     if (!r) {
-      r = new Region(Q.SP.LINES, Q.LINE_SIZE, Q.LINE_SIZE * i, Q.HEAD_SIZE);
+      r = new Region(Q.SP.LINES, Q.LINE_SIZE, Q.LINE_SIZE * i, Q.HEAD_SIZE, this.ctx);
       Object.assign(r, { index: i, t, n, head: false, lanes: false, stale: false, lanesStale: false });
       this.lines.set(i, r);
     }
     return r;
   }
   peek(t, n) {
-    return this.lines.get(Q.lineIndex(t, n)) ?? null;
+    return Number.isInteger(n) && n >= 0 && n < Q.LINES ? this.lines.get(Q.lineIndex(t, n)) ?? null : null;
   }
 
-  // a track's line heads: read, stale (the unit changed something since), or not read
+  // a track's line heads: 'read', 'stale', 'reread', or null (not read)
   trackState(t) {
     return this.tracks.get(t) ?? null;
   }
-  // The unit changed something (a 37, a Read): what was read is to read again when shown.
-  staleAll() {
-    for (const t of this.tracks.keys()) this.tracks.set(t, 'stale');
+  // What was read of the lines is to read again when shown (why: 'stale' or 'reread').
+  markLines(why) {
+    for (const t of this.tracks.keys()) this.tracks.set(t, why);
     for (const r of this.lines.values()) r.stale = r.lanesStale = true;
   }
 
@@ -122,30 +162,36 @@ export class SeqStore {
   all() {
     return [this.proj, this.arrs, ...[...this.lines.values()].sort((a, b) => a.index - b.index)];
   }
-  // Every WRITE Send makes: {space, addr, off, data, region}
+  // Every WRITE Send makes, in its order (the project, the arrangements, the lines): {space, addr, off, data, region}
   chunks() {
+    if (this.readOnly) return [];
     return this.all().flatMap((r) => r.chunks().map((c) => ({ ...c, space: r.space, region: r })));
   }
   dirtyBytes() {
-    return this.all().reduce((n, r) => n + r.dirtyBytes(), 0);
+    return this.chunks().reduce((n, c) => n + c.data.length, 0);
   }
   revertAll() {
     for (const r of this.all()) r.revert();
   }
 
-  // What waits to be sent, in words: "tempo, 2 tracks, 1 line, 1 arrangement"
+  // What waits to be sent, in words: "project, 2 tracks, 1 line, 1 arrangement"
   summary() {
-    const p = this.proj;
+    return SeqStore.describe(this.chunks());
+  }
+  static describe(chunks) {
     let project = false;
     const tracks = new Set();
-    for (let off = 0; off < Q.TRACK_AT; off++) if (Q.writable(Q.SP.PROJECT, off) && p.changed(off)) project = true;
-    for (let t = 0; t < Q.TRACKS; t++) if (p.changed(Q.trackAddr(t), Q.TRACK_SIZE)) tracks.add(t);
-    let arrs = 0;
-    for (let a = 0; a < Q.ARRS; a++) if (this.arrs.changed(Q.arrAddr(a), Q.ARR_SIZE)) arrs++;
-    let lines = 0;
-    for (const r of this.lines.values()) if (r.changed(0, Q.HEAD_SIZE)) lines++;
+    const lines = new Set();
+    const arrs = new Set();
+    for (const c of chunks) {
+      if (c.space === Q.SP.PROJECT) {
+        if (c.addr < Q.TRACK_AT) project = true;
+        else tracks.add(Math.floor((c.addr - Q.TRACK_AT) / Q.TRACK_SIZE));
+      } else if (c.space === Q.SP.ARRS) arrs.add(Math.floor(c.addr / Q.ARR_SIZE));
+      else lines.add(Math.floor(c.addr / Q.LINE_SIZE));
+    }
     const pl = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-    return [project && 'project', tracks.size && pl(tracks.size, 'track'), lines && pl(lines, 'line'), arrs && pl(arrs, 'arrangement')].filter(Boolean).join(', ');
+    return [project && 'project', tracks.size && pl(tracks.size, 'track'), lines.size && pl(lines.size, 'line'), arrs.size && pl(arrs.size, 'arrangement')].filter(Boolean).join(', ');
   }
 
   trackDirty(t) {
@@ -163,5 +209,208 @@ export class SeqStore {
   }
   arrDirty(a) {
     return this.arrs.changed(Q.arrAddr(a), Q.ARR_SIZE);
+  }
+
+  // What can't be sent goes: the edits of a line the unit holds empty (its settings refuse a
+  // WRITE), and of an arrangement unused both there and here (a WRITE would make it used).
+  tidy() {
+    for (const r of this.lines.values()) if (r.dev && r.dev[Q.L.HAS] !== 1 && r.changed(0, r.span)) r.revert();
+    const a = this.arrs;
+    if (!a.dev) return;
+    for (let k = 0; k < Q.ARRS; k++) {
+      const s = Q.arrAddr(k);
+      if (a.img[s] !== 1 && a.dev[s] !== 1) a.img.set(a.dev.subarray(s, s + Q.ARR_SIZE), s);
+    }
+  }
+
+  // ---- edits that are more than a field (the caller makes each one undo step)
+
+  // An unused arrangement made used as the BCR32 makes one on a WRITE: every track set, the
+  // project's tempo, no chains. Send writes all of it.
+  useArr(a) {
+    const img = this.arrs.img;
+    Q.emptyArr(img, a);
+    Q.setArr(img, a, 'used', 1);
+    Q.setArr(img, a, 'set', 0xFFFF);
+    Q.setArr(img, a, 'tempo', Q.readProject(this.proj.img).tempo);
+  }
+  // Cleared: unused, as the unit reads one, so the undo step holds all of it. Send writes byte 0
+  // (the unit deletes it, its saved version too); undone after that, Send writes it whole again.
+  clearArr(a) {
+    Q.emptyArr(this.arrs.img, a);
+  }
+  // Back to what the unit held when the editor connected (a line: when first read since): its
+  // writable fields, as edits to send.
+  asConnected() {
+    for (const r of this.all()) if (r.conn) r.writableFrom(r.conn);
+    this.tidy();
+  }
+  differsFromConnected() {
+    const back = (r) => r.conn && !(r.space === Q.SP.LINES && r.dev[Q.L.HAS] !== 1); // a line emptied since can't come back
+    return this.all().some((r) => back(r) && r.writableFrom(r.conn, true));
+  }
+
+  // ---- reads (dev: a Device)
+
+  // The project and the arrangements, whole (19 READs); the lines when shown (read again after
+  // this). Returns how many bytes of edits stay to send.
+  async readAll(dev, step = () => {}) {
+    const proj = await dev.readRange(Q.SP.PROJECT, 0, Q.PROJ_SIZE, step);
+    const arrs = await dev.readRange(Q.SP.ARRS, 0, Q.ARRS_SIZE, step);
+    this.readOnly = !Q.headOk(proj);
+    this.proj.fromDevice(0, proj);
+    this.arrs.fromDevice(0, arrs);
+    this.markLines('reread');
+    this.tidy();
+    return this.dirtyBytes();
+  }
+
+  // A line's head (a READ of 0x40): whether it holds something, its settings.
+  async readHead(dev, t, n) {
+    const r = this.line(t, n);
+    r.fromDevice(0, await dev.read(Q.lineAddr(t, n), Q.HEAD_SIZE, Q.SP.LINES));
+    r.head = true;
+    r.stale = false;
+    this.tidy();
+    return r;
+  }
+  // A track's 64 line heads (64 READs). stop() says why to stop (as text), or nothing.
+  async readHeads(dev, t, { stop = () => null, step = () => {} } = {}) {
+    for (let n = 0; n < Q.LINES; n++) {
+      const why = stop();
+      if (why) throw new Error(why);
+      await this.readHead(dev, t, n);
+      step(n + 1);
+    }
+    this.tracks.set(t, 'read');
+  }
+  // One line's head, and its lanes (up to 15 x 128 bytes) when asked.
+  async readLine(dev, t, n, lanes = true) {
+    const r = await this.readHead(dev, t, n);
+    if (!lanes) return r;
+    const hd = Q.readHead(r.img);
+    if (hd.has && hd.lanes) r.fromDevice(Q.LANES_AT, await dev.readRange(Q.SP.LINES, Q.lineAddr(t, n) + Q.LANES_AT, Q.LANE_SIZE * hd.lanes));
+    r.lanes = true;
+    r.lanesStale = false;
+    return r;
+  }
+
+  // A 37: the unit changed something in spaces 4-6 (an edit there, a recall, a seam, a WRITE).
+  // Space 4 first; space 5 only when space 4 shows more than a seam (the lines playing, the tempo
+  // and the transpose now). Nothing in either: the lines changed, so those read are stale (read
+  // again when shown) and track t's heads are read now, unless it's the echo of the editor's own
+  // Send. Every track's line playing, before and after, is stale too (the unit edits the line
+  // playing); track t's line n and the one it plays are read now.
+  // Returns what it found: 'seam', 'project', 'arrs', 'lines' or ''.
+  async refresh(dev, { t = null, n = null, own = performance.now() < this.ownUntil } = {}) {
+    if (!this.loaded) return '';
+    const was = Uint8Array.from(this.proj.dev);
+    this.proj.fromDevice(0, await dev.readRange(Q.SP.PROJECT, 0, Q.PROJ_SIZE));
+    const now = this.proj.dev;
+    const diff = [];
+    for (let a = 0; a < Q.PROJ_SIZE; a++) if (was[a] !== now[a]) diff.push(a);
+    const seam = (a) => a === Q.P.TEMPO_NOW || a === Q.P.TEMPO_NOW + 1 || a === Q.P.TRANSPOSE || (a >= Q.TRACK_AT && (a - Q.TRACK_AT) % Q.TRACK_SIZE === Q.T.PLAYING);
+    let what = diff.length ? 'project' : '';
+    if (diff.length && diff.every(seam)) what = 'seam';
+    else {
+      const before = Uint8Array.from(this.arrs.dev);
+      this.arrs.fromDevice(0, await dev.readRange(Q.SP.ARRS, 0, Q.ARRS_SIZE));
+      if (!what && Q.changedRange(before, this.arrs.dev, 0, Q.ARRS_SIZE)) what = 'arrs';
+      if (!what && !own) what = 'lines';
+    }
+    for (let k = 0; k < Q.TRACKS; k++) {
+      for (const b of [was, now]) {
+        const r = this.peek(k, b[Q.trackAddr(k) + Q.T.PLAYING]);
+        if (r) r.stale = r.lanesStale = true;
+      }
+    }
+    if (what === 'lines') {
+      this.markLines('stale');
+      if (t !== null && this.tracks.has(t)) await this.readHeads(dev, t);
+    }
+    if (t !== null) {
+      const playing = now[Q.trackAddr(t) + Q.T.PLAYING];
+      for (const k of new Set([n, playing])) if (this.peek(t, k)?.head) await this.readLine(dev, t, k, k === n);
+    }
+    this.tidy();
+    return what;
+  }
+
+  // ---- Send
+
+  // The changed fields, a WRITE a chunk (chunks(): the project, the arrangements, the lines),
+  // then what was written read back: the project whole (a machine sets its senders too), each
+  // arrangement and line written. A WRITE refused (status 1) drops what it carried, a line's
+  // edits all (the unit holds it empty), and the rest goes on. Anything else stops it: what was
+  // written is read back, then it throws; stop() says why to stop (as text), or nothing.
+  // Returns {sent: in words, refused: [names], notTaken: [the fields the unit holds otherwise]}.
+  async send(dev, { stop = () => null, step = () => {} } = {}) {
+    const done = [];
+    const refused = [];
+    const dropped = new Set(); // the lines refused
+    let err = null;
+    for (const c of this.chunks()) {
+      if (dropped.has(c.region)) continue;
+      const why = stop();
+      if (why) {
+        err = Object.assign(new Error(why), { stopped: true });
+        break;
+      }
+      try {
+        await dev.write(c.addr, c.data, c.space);
+      } catch (e) {
+        if (e.status !== 1) {
+          err = e;
+          break;
+        }
+        if (c.space === Q.SP.LINES) {
+          c.region.revert();
+          dropped.add(c.region);
+          refused.push(`track ${c.region.t + 1} ${Q.lineName(c.region.n)}`);
+        } else {
+          c.region.img.set(c.region.dev.subarray(c.off, c.off + c.data.length), c.off);
+          refused.push(...SeqStore.names(c));
+        }
+        step();
+        continue;
+      }
+      c.region.written(c.off, c.data);
+      done.push(c);
+      step();
+    }
+    if (done.length) this.ownUntil = performance.now() + OWN_ECHO_MS;
+    try {
+      await this.readBack(dev, done, dropped);
+    } catch (e) {
+      err ??= e;
+    }
+    if (err) throw err;
+    return { sent: SeqStore.describe(done), refused, notTaken: [...new Set(done.flatMap((c) => SeqStore.names(c, true)))] };
+  }
+
+  async readBack(dev, done, lines = []) {
+    if (done.some((c) => c.region === this.proj)) this.proj.fromDevice(0, await dev.readRange(Q.SP.PROJECT, 0, Q.PROJ_SIZE));
+    const arrs = new Set();
+    for (const c of done) {
+      if (c.region !== this.arrs) continue;
+      for (let a = Math.floor(c.off / Q.ARR_SIZE); a * Q.ARR_SIZE < c.off + c.data.length; a++) arrs.add(a);
+    }
+    for (const a of arrs) this.arrs.fromDevice(Q.arrAddr(a), await dev.read(Q.arrAddr(a), Q.ARR_SIZE, Q.SP.ARRS));
+    for (const r of new Set([...done.map((c) => c.region).filter((r) => r.space === Q.SP.LINES), ...lines])) await this.readLine(dev, r.t, r.n, r.lanes);
+    this.tidy();
+  }
+
+  // The fields a chunk carries, by name ("track 3 machine"); untaken: those the unit holds
+  // otherwise now (read back after the WRITE)
+  static names(c, untaken = false) {
+    const out = [];
+    const held = c.region.dev?.subarray(c.off, c.off + c.data.length);
+    for (let i = 0; i < c.data.length;) {
+      const f = Q.fieldAt(c.space, c.addr + i);
+      const s = f.start - c.addr;
+      if (f.name && (!untaken || Q.changedRange(c.data, held, s, f.size))) out.push(f.name);
+      i = s + f.size;
+    }
+    return out;
   }
 }

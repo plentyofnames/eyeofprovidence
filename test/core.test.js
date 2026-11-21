@@ -972,7 +972,7 @@ test('sync: a band entry with table B byte 0 past 127 is not used (as the firmwa
 
 // ---------------------------------------------------------------- the sequencer (spaces 4-6, 0.39)
 
-const seqMock = (fw = [0, 39]) => new MockBcr32(M.blankImage(), { fw, speed: 'fast', seq: demoSequencer() });
+const seqMock = (fw = [0, 39]) => new MockBcr32(M.blankImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
 // every chunk starts and ends on a field's boundary, and covers only changed writable fields' bytes
 function checkAligned(space, chunks, base = 0) {
   for (const c of chunks) {
@@ -1189,7 +1189,9 @@ test('sequencer: reads against the mock (0.39): the project, the arrangements, a
   let steps = 0;
   const proj = await dev.readRange(4, 0, Q.PROJ_SIZE, () => steps++);
   eq(steps, 3, 'the project: 3 READs');
-  eqBytes(proj, mock.seq.proj, 'the project');
+  eqBytes(proj, mock.seq.read(4, 0, Q.PROJ_SIZE), 'the project');
+  eqBytes(proj.slice(Q.P.CLOCK_OUT, Q.P.CLOCK_OUT + 3), [0xFF, 0xFF, 0xFF], '0.39: clock out and the transpose read FF');
+  assert(proj.slice(Q.trackAddr(4) + Q.T.FOLLOWS, Q.trackAddr(4) + 32).every((x) => x === 0xFF), '0.39: a track\'s bytes 16-31 read FF');
   const pr = Q.readProject(proj);
   assert(pr.tempo === 12400 && pr.arrLast === 0 && pr.tempoNow === 12400 && Q.scaleName(pr.scale) === 'minor' && pr.root === 9, 'demo project');
   assert(Q.readTrack(proj, 0).machine === Q.M.M303 && Q.readTrack(proj, 2).machine === Q.M.KNIGHTS && Q.readTrack(proj, 5).machine === Q.M.OFF, 'machines');
@@ -1291,7 +1293,7 @@ test('sequencer: Send against the mock, then read back; Read keeps edits field b
   st.proj.fromDevice(0, await dev.readRange(4, 0, Q.PROJ_SIZE));
   st.arrs.fromDevice(0, await dev.readRange(5, 0, Q.ARRS_SIZE));
   line.fromDevice(0, await dev.read(Q.lineAddr(1, 0), Q.HEAD_SIZE, Q.SP.LINES));
-  eqBytes(st.proj.img, mock.seq.proj, 'the project as sent');
+  eqBytes(st.proj.img, mock.seq.read(4, 0, Q.PROJ_SIZE), 'the project as sent');
   eqBytes(st.arrs.img, mock.seq.arrs, 'the arrangements as sent');
   const ar = Q.readArr(mock.seq.arrs, 2);
   assert(ar.ownTempo && ar.tempo === 9000 && ar.tracks[4].sets && ar.tracks[4].line === 12 && ar.tracks[4].chain[1] === 14, 'arrangement 3 on the unit');
@@ -1351,7 +1353,7 @@ test('sequencer: the 0.39 gate', async () => {
 });
 
 test('sequencer 0.40: clock out, the transpose, a track that follows it; retrig rolls and NEI decoded', async () => {
-  const mock = seqMock();
+  const mock = seqMock([0, 40]);
   const dev = connect(mock);
   await dev.write(Q.P.CLOCK_OUT, [6, 3, 9], Q.SP.PROJECT); // DIN A+B, channel 3, the transpose (read-only)
   const p = Q.readProject(mock.seq.proj);
@@ -1376,7 +1378,7 @@ test('sequencer 0.40: clock out, the transpose, a track that follows it; retrig 
 });
 
 test('sequencer 0.41: the CC machine: machine 8, CC 3-8 senders as pairs, its lanes named and read as CTRL', async () => {
-  const mock = seqMock();
+  const mock = seqMock([0, 41]);
   const dev = connect(mock);
   await dev.write(Q.trackAddr(6), [Q.M.CC], Q.SP.PROJECT);
   let tr = Q.readTrack(mock.seq.proj, 6);
@@ -1393,6 +1395,253 @@ test('sequencer 0.41: the CC machine: machine 8, CC 3-8 senders as pairs, its la
   eq(Q.laneCell(29, 64 + 256).t, '64↗', 'CC 8 at 64, gliding');
   eq(Q.MACHINES[Q.M.CC], 'CC machine', 'its name');
   dev.close();
+});
+
+// ---------------------------------------------------------------- the sequencer: the review of 2026-11-21
+
+// a store read from a mock of firmware fw, as the editor connects
+async function seqLinked(fw = [0, 41]) {
+  const mock = seqMock(fw);
+  const dev = connect(mock);
+  const st = new SeqStore();
+  st.connected(fw);
+  await st.readAll(dev);
+  return { mock, dev, st, unit: () => mock.seq.read(4, 0, Q.PROJ_SIZE) };
+}
+const json = (x) => JSON.stringify(x);
+
+test('sequencer Send: a line the unit refuses (emptied there) drops its edits, named; the rest and the next Send go on', async () => {
+  const { mock, dev, st, unit } = await seqLinked();
+  for (let n = 0; n < 3; n++) await st.readLine(dev, 0, n, false);
+  const hist = new History(M.blankImage(), { regions: () => st.regions() });
+  hist.record(() => Q.setLine(st.peek(0, 1).img, 'length', 8)); // T1-2
+  Q.setProject(st.proj.img, 'tempo', 13000);
+  Q.setLine(st.peek(0, 2).img, 'direction', 1); // T1-3
+  mock.seq.lines.delete(Q.lineIndex(0, 1)); // T1-2 cleared on the unit
+  const r = await st.send(dev);
+  eq(json(r.refused), json(['track 1 T1-2']), 'the line refused, by name');
+  eq(r.sent, 'project, 1 line', 'the rest sent');
+  assert(Q.readProject(unit()).tempo === 13000 && Q.readHead(mock.seq.lineBytes(Q.lineIndex(0, 2))).direction === 1, 'the tempo and T1-3 on the unit');
+  assert(!Q.readHead(st.peek(0, 1).img).has, 'T1-2 read back: empty');
+  eq(st.dirtyBytes(), 0, 'nothing stays to send');
+  hist.undo();
+  hist.redo(); // the length edit again, on a line that's empty now
+  st.tidy();
+  eq(st.dirtyBytes(), 0, 'an undo or redo onto an emptied line: nothing to send');
+  Q.setLine(st.peek(0, 2).img, 'length', 5);
+  mock.seq.lines.delete(Q.lineIndex(0, 2));
+  await st.readLine(dev, 0, 2, false);
+  eq(st.dirtyBytes(), 0, 'a Read of a line emptied on the unit drops its edits');
+  dev.close();
+});
+
+test('sequencer Send: one that stops partway reads back what it wrote first', async () => {
+  const { mock, dev, st } = await seqLinked();
+  st.proj.img[Q.P.SHUFFLE] = 40; // past the unit's range: ignored there
+  Q.setTrack(st.proj.img, 3, 'muted', 0);
+  let n = 0;
+  const flaky = { read: (...a) => dev.read(...a), readRange: (...a) => dev.readRange(...a), write: (...a) => (++n === 2 ? Promise.reject(new Error('no reply')) : dev.write(...a)) };
+  await throws(() => st.send(flaky), /no reply/, 'the second WRITE fails');
+  eq(mock.seq.proj[Q.P.SHUFFLE], 4, 'the unit kept its shuffle');
+  eq(st.proj.img[Q.P.SHUFFLE], 4, 'read back: the shuffle the unit ignored shows its value again');
+  eq(json(st.chunks().map((c) => c.addr)), json([Q.trackAddr(3) + Q.T.MUTED]), 'the WRITE that failed stays to send');
+  await throws(() => st.send(dev, { stop: () => 'Send cancelled.' }), /cancelled/, 'a cancel');
+  eq(st.dirtyBytes(), 1, 'a cancel before the first WRITE: still to send');
+  dev.close();
+});
+
+test('sequencer: Clear sends byte 0, its undo the arrangement whole; Use then no track set writes set 0; an arrangement cleared on the unit drops its edits', async () => {
+  const { mock, dev, st } = await seqLinked();
+  const hist = new History(M.blankImage(), { regions: () => st.regions() });
+  const b = 1; // arr 2: its own tempo 128, tracks 1-3 set
+  const before = mock.seq.read(5, Q.arrAddr(b), Q.ARR_SIZE);
+  const step = hist.record(() => st.clearArr(b));
+  const empty = freshArrs().subarray(Q.arrAddr(b), Q.arrAddr(b) + Q.ARR_SIZE);
+  eq(step.changes.size, before.filter((x, k) => x !== empty[k]).length, 'the undo step holds the whole arrangement');
+  eq(json(st.chunks().map((c) => [c.addr, [...c.data]])), json([[Q.arrAddr(b), [0]]]), 'Clear: byte 0 alone');
+  await st.send(dev);
+  assert(!Q.readArr(mock.seq.arrs, b).used, 'cleared on the unit');
+  hist.undo();
+  const ch = st.chunks();
+  assert(ch.length === 1 && ch[0].addr === Q.arrAddr(b) && ch[0].data.length === Q.ARR_USED, 'undone: its 56 bytes in one WRITE');
+  await st.send(dev);
+  eqBytes(mock.seq.read(5, Q.arrAddr(b), Q.ARR_SIZE), before, 'arr 2 back on the unit as it was');
+  eq(st.dirtyBytes(), 0, 'nothing left');
+  const a = 9;
+  hist.record(() => st.useArr(a));
+  for (let t = 0; t < Q.TRACKS; t++) hist.record(() => Q.setArrTrack(st.arrs.img, a, t, { sets: 0 }));
+  await st.send(dev);
+  const got = Q.readArr(mock.seq.arrs, a);
+  assert(got.used && got.set === 0 && got.tempo === 12400 && !got.ownTempo, 'arr 10 used, no track set');
+  Q.setArr(st.arrs.img, a, 'tempo', 9000);
+  await dev.write(Q.arrAddr(a), [0], Q.SP.ARRS); // cleared on the unit meanwhile
+  await st.readAll(dev);
+  eq(st.dirtyBytes(), 0, 'its edits go: a WRITE would make it used again');
+  const x = freshArrs();
+  x[Q.arrAddr(4) + Q.A.TEMPO] = 7;
+  eq(Q.seqChunks(Q.SP.ARRS, x, freshArrs()).length, 0, 'an arrangement unused here and there sends nothing');
+  dev.close();
+});
+
+test('sequencer: what the unit\'s firmware lacks is neither shown as kept nor sent nor taken (0.39, 0.40); the mock goes by its fw', async () => {
+  const { mock, dev, st, unit } = await seqLinked([0, 39]);
+  const seen = [];
+  dev.addEventListener('seq', (e) => seen.push(e.detail.counter));
+  const before = unit();
+  await dev.write(Q.P.CLOCK_OUT, [6, 3], Q.SP.PROJECT);
+  await dev.write(Q.trackAddr(2) + Q.T.FOLLOWS, [1, 4, 0], Q.SP.PROJECT);
+  await dev.write(Q.trackAddr(2), [Q.M.CC], Q.SP.PROJECT);
+  eqBytes(unit(), before, '0.39 takes none of clock out, the transpose, follows, CC 3, machine 8');
+  eq(Q.readTrack(unit(), 4).machine, Q.M.OFF, 'the demo of a 0.39 unit has no CC track');
+  Q.setProject(st.proj.img, 'clockOut', 6);
+  Q.setTrack(st.proj.img, 2, 'follows', 1);
+  Q.setCcSender(st.proj.img, 2, 3, 4, 0);
+  Q.setProject(st.proj.img, 'shuffle', 7);
+  eq(json(st.chunks().map((c) => c.addr)), json([Q.P.SHUFFLE]), 'to a 0.39 unit only the shuffle goes');
+  const r = await st.send(dev);
+  assert(!r.notTaken.length && !r.refused.length, 'all taken');
+  assert(st.proj.img[Q.P.CLOCK_OUT] === 0xFF && Q.readTrack(st.proj.img, 2).follows === 0xFF, 'read back: what the unit has, FF');
+  eq(st.dirtyBytes(), 0, 'nothing pending');
+  await until(() => seen.length >= 1);
+  eq(seen.length, 1, 'one 37: the shuffle, not the WRITEs it ignored');
+  assert(!Q.machinesFor([0, 40]).includes(Q.M.CC) && Q.machinesFor([0, 41]).includes(Q.M.CC), 'the CC machine from 0.41');
+  dev.close();
+  const m40 = seqMock([0, 40]);
+  const d40 = connect(m40);
+  await d40.write(Q.trackAddr(2), [Q.M.CC], Q.SP.PROJECT);
+  await d40.write(Q.trackAddr(2) + Q.T.FOLLOWS, [1, 4, 0], Q.SP.PROJECT);
+  const t = Q.readTrack(await d40.readRange(4, 0, Q.PROJ_SIZE), 2);
+  assert(t.machine === Q.M.KNIGHTS && t.follows === 1 && t.ccSenders[0].type === 0xFF, '0.40: follows taken; machine 8 and CC 3 not');
+  d40.close();
+});
+
+test('sequencer mock as the firmware: PC channel 10 at first, a machine\'s own controls as CTL_NAMES has them, a longer line repeats its steps, 37 only on a change', () => {
+  eq(freshProject()[Q.P.PC_CH], 9, 'PC channel 10 at first');
+  const u = new SeqUnit();
+  const r = Q.trackAddr(0);
+  u.write(4, r + Q.T.A_TYPE, [1, 74, 4, 0]); // CC 74, pitch bend
+  u.write(4, r, [Q.M.P2K]);
+  let t = Q.readTrack(u.proj, 0);
+  assert(t.aType === 1 && t.aCc === 21 && t.bType === 4, 'Proteus 2000: CC 74 becomes Tone, pitch bend is one of its own');
+  u.write(4, r + Q.T.A_TYPE, [1, 18, 0, 0]);
+  u.write(4, r, [Q.M.KNIGHTS]);
+  t = Q.readTrack(u.proj, 0);
+  assert(t.aCc === 18 && t.bType === 0, 'a Knights Sampler: Feedback kept, off stays off');
+  u.lines.set(Q.lineIndex(1, 0), Q.makeLine({ length: 4, start: 2, filled: 4 }, [[Q.LANE.PITCH, [0, 0, 60, 62, 64, 65]]]));
+  u.write(6, Q.lineAddr(1, 0) + Q.L.LENGTH, [10]);
+  const l = u.lineBytes(Q.lineIndex(1, 0));
+  eq(Q.readHead(l).filled, 10, 'filled: the new length');
+  eqBytes(Q.readLane(l, 0).slice(2, 12), [60, 62, 64, 65, 60, 62, 64, 65, 60, 62], 'its 4 steps repeat from its start');
+  u.write(6, Q.lineAddr(1, 0) + Q.L.LENGTH, [3]);
+  assert(Q.readHead(l).length === 3 && Q.readHead(l).filled === 10, 'shorter: the steps past it kept');
+  let n = 0;
+  u.onChange = () => n++;
+  u.write(4, Q.P.TEMPO, u.proj.slice(Q.P.TEMPO, Q.P.TEMPO + 2)); // as it is
+  u.write(4, Q.P.SHUFFLE, [60]); // out of range
+  u.write(5, Q.arrAddr(20) + 60, [1]); // an unused one's spare bytes
+  eq(n, 0, 'no change, no 37');
+  u.write(4, Q.P.SHUFFLE, [3]);
+  eq(n, 1, 'a change: 37');
+});
+
+test('sequencer: a 37 reads space 4 first; a seam stops there; the lines changed on the unit go stale, the track in view read again; the editor\'s own Send is no change', async () => {
+  const { mock, dev, st } = await seqLinked();
+  await st.readHeads(dev, 0);
+  await st.readHeads(dev, 1);
+  let reads = mock.stats.reads;
+  mock.seq.nextLine(0); // a seam: track 1 goes on to T1-2
+  eq(await st.refresh(dev, { own: false }), 'seam');
+  eq(mock.stats.reads - reads, 3, 'space 4 only');
+  assert(st.trackState(0) === 'read' && st.trackState(1) === 'read', 'no "changed on the unit" for a seam');
+  assert(st.peek(0, 0).stale && st.peek(0, 1).stale && !st.peek(0, 2).stale, 'the lines playing before and after: read again when shown');
+  mock.seq.lines.get(Q.lineIndex(1, 1))[Q.L.LENGTH] = 5; // an edit of a line on the unit
+  reads = mock.stats.reads;
+  eq(await st.refresh(dev, { t: 1, n: 1, own: false }), 'lines');
+  eq(st.trackState(0), 'stale', 'track 1: changed on the unit');
+  eq(st.trackState(1), 'read', 'track 2, in view: its heads read again');
+  eq(Q.readHead(st.peek(1, 1).img).length, 5, 'its line as the unit has it');
+  await st.readHeads(dev, 0);
+  Q.setProject(st.proj.img, 'shuffle', 7);
+  await st.send(dev);
+  eq(await st.refresh(dev, {}), '', 'the echo of its own Send');
+  eq(st.trackState(0), 'read', 'nothing stale');
+  mock.seq.recall(1);
+  eq(await st.refresh(dev, { own: false }), 'project', 'a recall: the project, then the arrangements');
+  dev.close();
+});
+
+test('sequencer: a Read keeps only the bits edited here of the jacks\' levels and an arrangement\'s tracks set', async () => {
+  const { mock, dev, st } = await seqLinked();
+  Q.setJackHigh(st.proj.img, 5, true); // here: Gate 2 at 10 V
+  await dev.write(Q.P.LEVELS, [mock.seq.proj[Q.P.LEVELS] | 0x04], Q.SP.PROJECT); // there: CV 3 at 0-10 V
+  const set = Q.readArr(mock.seq.arrs, 0).set;
+  Q.setArrTrack(st.arrs.img, 0, 7, { sets: 1 }); // here: track 8
+  await dev.write(Q.arrAddr(0) + Q.A.SET, [(set | 0x200) & 0xFF, (set | 0x200) >> 8], Q.SP.ARRS); // there: track 10
+  await st.readAll(dev);
+  eq(st.proj.img[Q.P.LEVELS], 0x01 | 0x04 | 0x20, 'the levels: both');
+  eq(Q.readArr(st.arrs.img, 0).set, set | 0x200 | 0x80, 'the tracks set: both');
+  await st.send(dev);
+  assert(mock.seq.proj[Q.P.LEVELS] === 0x25 && Q.readArr(mock.seq.arrs, 0).set === (set | 0x280), 'both on the unit');
+  dev.close();
+});
+
+test('sequencer: fields by name, the senders and TIMBRE as pairs; Send names what the unit didn\'t take; another layout is read-only', async () => {
+  const t3 = Q.trackAddr(2);
+  assert(Q.fieldAt(4, t3 + 4).start === t3 + 3 && Q.fieldAt(4, t3 + 6).start === t3 + 5 && Q.fieldAt(4, t3 + 11).start === t3 + 10, 'CTRL α, β, TIMBRE: pairs');
+  eq(Q.fieldAt(4, t3).name, 'track 3 machine');
+  eq(Q.fieldAt(4, Q.jackAddr(5) + 1).name, 'Gate 2');
+  eq(Q.fieldAt(5, Q.arrAddr(1) + 3).name, 'arr 2 tempo');
+  eq(Q.fieldAt(5, Q.arrAddr(1) + Q.A.CHAIN_HI + 3).name, 'arr 2 track 4 chain');
+  eq(Q.fieldAt(6, Q.lineAddr(0, 1) + 3).name, 'track 1 T1-2 length');
+  const { mock, dev, st } = await seqLinked();
+  st.proj.img[t3 + Q.T.WINDOW] = 7; // past the unit's range
+  Q.setTrack(st.proj.img, 2, 'muted', 1);
+  const r = await st.send(dev);
+  eq(json(r.notTaken), json(['track 3 TIME']), 'not taken, by name');
+  eq(Q.readTrack(st.proj.img, 2).window, 2, 'it shows the unit\'s again');
+  dev.close();
+  mock.seq.proj[0] = 2; // a layout this editor doesn't know
+  const dev2 = connect(mock);
+  await st.readAll(dev2);
+  Q.setProject(st.proj.img, 'shuffle', 9);
+  assert(st.readOnly && !st.chunks().length && !st.dirtyBytes(), 'read-only: nothing to send');
+  dev2.close();
+});
+
+test('sequencer: as connected brings back the project, the arrangements and the lines as first read', async () => {
+  const { mock, dev, st, unit } = await seqLinked();
+  await st.readLine(dev, 0, 2, false);
+  const p0 = unit();
+  const a0 = mock.seq.read(5, 0, Q.ARRS_SIZE);
+  Q.setProject(st.proj.img, 'tempo', 15000);
+  Q.setTrack(st.proj.img, 1, 'channel', 9);
+  Q.setLine(st.peek(0, 2).img, 'length', 12);
+  st.clearArr(2);
+  await st.send(dev);
+  assert(st.differsFromConnected(), 'sent: it differs');
+  st.asConnected();
+  eq(st.summary(), 'project, 1 track, 1 line, 1 arrangement', 'all of it to send');
+  await st.send(dev);
+  eqBytes(unit().subarray(0, Q.TRACK_AT), p0.subarray(0, Q.TRACK_AT), 'the project');
+  eq(Q.readTrack(unit(), 1).channel, 1, 'track 2');
+  eq(Q.readHead(mock.seq.lineBytes(Q.lineIndex(0, 2))).length, 32, 'T1-3');
+  eqBytes(mock.seq.read(5, 0, Q.ARRS_SIZE), a0, 'the arrangements, arr 3 back');
+  assert(!st.differsFromConnected(), 'as connected');
+  dev.close();
+});
+
+test('sequencer: a Plaits Chords chord past 95 (0.42: chord + 32 x inversion step, to 619) decodes whole; names as the unit\'s', () => {
+  const c = (v) => Q.laneCell(Q.LANE.CHORD, v, { machine: Q.M.PLAITS }).t;
+  eq(c(3 + 32 * 7), 'm inv3+1');
+  eq(c(4 + 32 * 5), 'm7 inv1+1');
+  eq(c(10 + 32 * 19), 'M inv3+4', 'the last step');
+  eq(c(619), 'M inv3+4', '619: chord 11 as the last, as the unit');
+  eq(c(3 + 32 * 12), 'm +3oct');
+  const l = Q.makeLine({}, [[Q.LANE.CHORD, [619, 3 + 32 * 12]]]);
+  eqBytes(Q.readLane(l, 0).slice(0, 2), [619, 387], 'the lane read back unclamped');
+  eq(Q.MACHINE_SHORT[Q.M.PLAITS], 'Plaits Ch.');
+  eq(Q.MACHINE_SHORT[Q.M.P2K], 'Proteus 2K');
+  assert(Q.cvKinds(Q.M.CC)[4] === 'CC 1' && Q.cvKinds(Q.M.CC)[5] === 'CC 2' && Q.cvKinds(Q.M.M303)[4] === 'CTRL α', 'a CV jack on a CC track: CC 1, CC 2');
 });
 
 // load(path) returns a file's bytes, or null (for optional local files; none needed now).

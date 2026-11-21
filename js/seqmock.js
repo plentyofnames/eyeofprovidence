@@ -3,8 +3,9 @@
 // covers it whole, a read-only field or a value out of range ignored; a CTRL sender's type and CC,
 // a TIMBRE CC and trim, a chain's first and last each taken as a pair; a write to an unused
 // arrangement makes it used, byte 0 written 0 clears it; a line's lanes and an empty line's
-// settings refuse a WRITE (status 1). Each WRITE taken counts as a change (37). Plus the "hardware":
-// recalling an arrangement, a track going on to its next line.
+// settings refuse a WRITE (status 1). What its firmware (fw) lacks reads FF and a WRITE there is
+// ignored, a machine it lacks too. A WRITE that changes something counts as a change (37). Plus
+// the "hardware": recalling an arrangement, a track going on to its next line.
 
 import * as Q from './seq.js';
 
@@ -14,7 +15,7 @@ export function freshProject() {
   const b = new Uint8Array(Q.PROJ_SIZE).fill(0xFF);
   b.set([1, Q.TRACKS, Q.TRACK_SIZE, Q.ARRS, Q.LINES], 0);
   Q.put16(b, Q.P.TEMPO, 12000);
-  b.set([0, 0, 0, 0, 0, 0], Q.P.SHUFFLE); // shuffle, sync, clock in, PC in, PC out, PC channel
+  b.set([0, 0, 0, 0, 0, 9], Q.P.SHUFFLE); // shuffle, sync, clock in, PC in, PC out, PC channel 10
   Q.put16(b, Q.P.SCALE, 0x0FFF);
   b.set([0, 0, 16, NONE], Q.P.ROOT); // root, reset, change, the arrangement recalled last
   Q.put16(b, Q.P.TEMPO_NOW, 12000);
@@ -28,25 +29,19 @@ export function freshProject() {
   }
   return b;
 }
-export function unusedArr(b, a) {
-  const r = Q.arrAddr(a);
-  b.fill(0, r, r + 56);
-  b.fill(NONE, r + Q.A.CHAIN_LO, r + 56);
-  b.fill(NONE, r + 56, r + Q.ARR_SIZE);
-}
 export function freshArrs() {
   const b = new Uint8Array(Q.ARRS_SIZE);
-  for (let a = 0; a < Q.ARRS; a++) unusedArr(b, a);
+  for (let a = 0; a < Q.ARRS; a++) Q.emptyArr(b, a);
   return b;
 }
 
 const covers = (addr, len, off, size = 1) => off >= addr && off + size <= addr + len;
 const chainOk = (lo, hi) => (lo === NONE && hi === NONE) || (lo < hi && hi < Q.LINES);
-// a machine's own controls, the first two on CTRL α / β when it is chosen (project_controls)
-const OWN_CTLS = { 5: [[1, 2], [1, 1]], 6: [[1, 21], [1, 22]], 7: [[1, 16], [1, 17]] };
 
 export class SeqUnit {
-  constructor({ proj = freshProject(), arrs = freshArrs(), lines = new Map() } = {}) {
+  // fw: its firmware, [0, 39] on (MockBcr32 sets its own)
+  constructor({ fw = [0, 41], proj = freshProject(), arrs = freshArrs(), lines = new Map() } = {}) {
+    this.fw = fw;
     this.proj = proj;
     this.arrs = arrs;
     this.lines = lines; // line index -> 0x800 bytes, for the lines that hold something
@@ -54,11 +49,19 @@ export class SeqUnit {
     this.onChange = null; // the mock: 37 counter to the host
   }
 
+  has(since) {
+    return Q.fwHas(this.fw, since);
+  }
+
   // ---- READ
   read(space, addr, len) {
     const size = Q.SIZE[space];
     if (!size || addr >= size || len > size - addr) return null;
-    if (space === Q.SP.PROJECT) return this.proj.slice(addr, addr + len);
+    if (space === Q.SP.PROJECT) {
+      const out = this.proj.slice(addr, addr + len);
+      for (let k = 0; k < len; k++) if (!this.has(Q.fieldAt(space, addr + k).since)) out[k] = NONE; // not in its firmware
+      return out;
+    }
     if (space === Q.SP.ARRS) return this.arrs.slice(addr, addr + len);
     const out = new Uint8Array(len);
     for (let k = 0; k < len; k++) {
@@ -76,17 +79,21 @@ export class SeqUnit {
     const size = Q.SIZE[space];
     const len = data.length;
     if (!size || !len || addr >= size || len > size - addr) return 1;
+    const before = [Uint8Array.from(this.proj), Uint8Array.from(this.arrs)];
+    let line = null;
     if (space === Q.SP.LINES) {
       const i = Math.floor(addr / Q.LINE_SIZE);
       const at = i * Q.LINE_SIZE;
       const l = this.lines.get(i);
       if (addr + len > at + Q.LANES_AT || !l) return 1; // the lanes, another line, or an empty one
+      line = [l, Uint8Array.from(l)];
       this._writeLine(l, addr - at, data);
     } else if (space === Q.SP.PROJECT) this._writeProject(addr, data);
     else {
       for (let a = Math.floor(addr / Q.ARR_SIZE); a < Q.ARRS && a * Q.ARR_SIZE < addr + len; a++) this._writeArr(a, addr, data);
     }
-    this.changed();
+    const differs = (a, b) => a.some((x, k) => x !== b[k]);
+    if (differs(this.proj, before[0]) || differs(this.arrs, before[1]) || (line && differs(line[0], line[1]))) this.changed();
     return 0;
   }
 
@@ -101,7 +108,7 @@ export class SeqUnit {
     const at = (off) => src[off - addr];
     const u16at = (off) => at(off) | (at(off + 1) << 8);
     const byte = (off, ok) => {
-      if (covers(addr, len, off) && ok(at(off))) p[off] = at(off);
+      if (covers(addr, len, off) && this.has(Q.fieldAt(Q.SP.PROJECT, off).since) && ok(at(off))) p[off] = at(off);
     };
     if (covers(addr, len, Q.P.TEMPO, 2)) {
       const v = u16at(Q.P.TEMPO);
@@ -122,10 +129,8 @@ export class SeqUnit {
     byte(Q.P.CHANGE, (v) => v >= 1 && v <= 64);
     byte(Q.P.LEVELS, () => true);
     byte(Q.P.CLOCK_OUT, (v) => v <= 7);
-    if (covers(addr, len, Q.P.TRANSPOSE_CH) && at(Q.P.TRANSPOSE_CH) <= 16) {
-      p[Q.P.TRANSPOSE_CH] = at(Q.P.TRANSPOSE_CH);
-      if (!p[Q.P.TRANSPOSE_CH]) p[Q.P.TRANSPOSE] = 0; // off: none
-    }
+    byte(Q.P.TRANSPOSE_CH, (v) => v <= 16);
+    if (!p[Q.P.TRANSPOSE_CH]) p[Q.P.TRANSPOSE] = 0; // off: none
     for (let j = 0; j < 8; j++) {
       const off = Q.jackAddr(j);
       if (!covers(addr, len, off, 2)) continue;
@@ -144,41 +149,35 @@ export class SeqUnit {
   _writeTrack(r, addr, src) {
     const len = src.length;
     const p = this.proj;
-    const has = (k) => covers(addr, len, r + k);
+    const has = (k) => covers(addr, len, r + k) && this.has(Q.fieldAt(Q.SP.PROJECT, r + k).since);
     const v = (k) => src[r + k - addr];
-    if (has(Q.T.MACHINE) && v(Q.T.MACHINE) < 9 && v(Q.T.MACHINE) !== p[r]) {
+    if (has(Q.T.MACHINE) && Q.machinesFor(this.fw).includes(v(Q.T.MACHINE)) && v(Q.T.MACHINE) !== p[r]) {
       p[r] = v(Q.T.MACHINE);
-      const own = OWN_CTLS[p[r]];
-      for (let w = 0; own && w < 2; w++) { // a sender that is on and not one of its controls becomes its own
+      // a rack synth: a sender that is on and not one of its controls is its own at first (project_set_machine)
+      const own = Q.controls(p[r]);
+      for (let w = 0; own.length >= 2 && w < 2; w++) {
         const ty = r + Q.T.A_TYPE + 2 * w;
-        if (p[ty] !== 0 && !own.some(([a, b]) => a === p[ty] && b === p[ty + 1])) p.set(own[w], ty);
+        if (p[ty] !== 0 && Q.controlIndex(p[r], p[ty], p[ty + 1]) < 0) p.set(own[w].slice(0, 2), ty);
       }
     }
     if (has(Q.T.CHANNEL) && v(Q.T.CHANNEL) < 16) p[r + Q.T.CHANNEL] = v(Q.T.CHANNEL);
     if (has(Q.T.OUTPUT) && v(Q.T.OUTPUT) < 4) p[r + Q.T.OUTPUT] = v(Q.T.OUTPUT);
-    for (let w = 0; w < 2; w++) {
-      const o = Q.T.A_TYPE + 2 * w;
-      const type = has(o) ? v(o) : p[r + o];
-      const num = has(o + 1) ? v(o + 1) : p[r + o + 1];
-      if ((has(o) || has(o + 1)) && type < 5 && num < 128) p.set([type, num], r + o);
-    }
+    const pair = (o, ok) => { // a type and a CC (or a CC and a trim), a byte written alone with the other as it is
+      const a = has(o) ? v(o) : p[r + o];
+      const b = has(o + 1) ? v(o + 1) : p[r + o + 1];
+      if ((has(o) || has(o + 1)) && ok(a, b)) p.set([a, b], r + o);
+    };
+    const sender = (type, num) => type < 5 && num < 128;
+    pair(Q.T.A_TYPE, sender);
+    pair(Q.T.B_TYPE, sender);
     if (has(Q.T.MUTED) && v(Q.T.MUTED) <= 1) p[r + Q.T.MUTED] = v(Q.T.MUTED);
     if (has(Q.T.CHORD_CC) && v(Q.T.CHORD_CC) < 128) p[r + Q.T.CHORD_CC] = v(Q.T.CHORD_CC);
     const trimOk = (x) => Q.s8(x) >= -20 && Q.s8(x) <= 20;
     if (has(Q.T.CHORD_TRIM) && trimOk(v(Q.T.CHORD_TRIM))) p[r + Q.T.CHORD_TRIM] = v(Q.T.CHORD_TRIM);
-    {
-      const cc = has(Q.T.TIMBRE_CC) ? v(Q.T.TIMBRE_CC) : p[r + Q.T.TIMBRE_CC];
-      const tr = has(Q.T.TIMBRE_TRIM) ? v(Q.T.TIMBRE_TRIM) : p[r + Q.T.TIMBRE_TRIM];
-      if ((has(Q.T.TIMBRE_CC) || has(Q.T.TIMBRE_TRIM)) && cc <= 128 && trimOk(tr)) p.set([cc, tr], r + Q.T.TIMBRE_CC);
-    }
+    pair(Q.T.TIMBRE_CC, (cc, tr) => cc <= 128 && trimOk(tr));
     if (has(Q.T.WINDOW) && v(Q.T.WINDOW) < 4) p[r + Q.T.WINDOW] = v(Q.T.WINDOW);
     if (has(Q.T.FOLLOWS) && v(Q.T.FOLLOWS) <= 1) p[r + Q.T.FOLLOWS] = v(Q.T.FOLLOWS);
-    for (let k = 0; k < 6; k++) { // 0.41: a CC machine's CC 3-8, pairs
-      const o = Q.T.CC_SENDERS + 2 * k;
-      const type = has(o) ? v(o) : p[r + o];
-      const num = has(o + 1) ? v(o + 1) : p[r + o + 1];
-      if ((has(o) || has(o + 1)) && type < 5 && num < 128) p.set([type, num], r + o);
-    }
+    for (let k = 0; k < 6; k++) pair(Q.T.CC_SENDERS + 2 * k, sender); // 0.41: a CC machine's CC 3-8
     {
       const lo = has(Q.T.CHAIN) ? v(Q.T.CHAIN) : p[r + Q.T.CHAIN];
       const hi = has(Q.T.CHAIN + 1) ? v(Q.T.CHAIN + 1) : p[r + Q.T.CHAIN + 1];
@@ -191,11 +190,11 @@ export class SeqUnit {
     const r = Q.arrAddr(a);
     const b = this.arrs;
     const used = b[r] === 1;
-    if (!used && (addr >= r + 56 || addr + len <= r)) return; // only its spare bytes
+    if (!used && (addr >= r + Q.ARR_USED || addr + len <= r)) return; // only its spare bytes
     const ar = b.slice(r, r + Q.ARR_SIZE);
     if (!used) { // written: used, unless byte 0 says not; every track set, the project's tempo
-      ar.fill(0, 0, 56);
-      ar.fill(NONE, Q.A.CHAIN_LO, 56);
+      ar.fill(0, 0, Q.ARR_USED);
+      ar.fill(NONE, Q.A.CHAIN_LO, Q.ARR_USED);
       ar[Q.A.USED] = 1;
       Q.put16(ar, Q.A.SET, 0xFFFF);
       Q.put16(ar, Q.A.TEMPO, Q.u16(this.proj, Q.P.TEMPO));
@@ -227,7 +226,7 @@ export class SeqUnit {
     }
     if (!ar[Q.A.USED]) {
       if (used) {
-        unusedArr(b, a);
+        Q.emptyArr(b, a);
         if (this.proj[Q.P.ARR_LAST] === a) this.proj[Q.P.ARR_LAST] = NONE;
       }
     } else b.set(ar, r);
@@ -238,7 +237,7 @@ export class SeqUnit {
     const before = l.slice(0, Q.L.LANES);
     const has = (k) => off <= k && k < off + src.length;
     const v = (k) => src[k - off];
-    if (has(Q.L.LENGTH) && v(Q.L.LENGTH) >= 1 && v(Q.L.LENGTH) <= 64) l[Q.L.LENGTH] = v(Q.L.LENGTH);
+    if (has(Q.L.LENGTH) && v(Q.L.LENGTH) >= 1 && v(Q.L.LENGTH) <= 64 && v(Q.L.LENGTH) !== l[Q.L.LENGTH]) this._setLength(l, v(Q.L.LENGTH));
     if (has(Q.L.START) && v(Q.L.START) < 64) l[Q.L.START] = v(Q.L.START);
     const offset = has(Q.L.OFFSET) ? v(Q.L.OFFSET) : l[Q.L.OFFSET];
     l[Q.L.OFFSET] = offset < l[Q.L.LENGTH] ? offset : 0;
@@ -251,6 +250,23 @@ export class SeqUnit {
       if (sc < 0x1000) Q.put16(l, Q.L.SCALE, sc);
     }
     if (l.slice(0, Q.L.LANES).some((x, k) => x !== before[k])) l[Q.L.UNSAVED] = 1;
+  }
+
+  // A line's length as SEQ LEN sets it (lanes.c line_set_length): the steps past it kept; longer
+  // than the steps that hold something (filled, at least the old length), those repeat, counted
+  // from the line's start. Filled: as far as the steps hold something now.
+  _setLength(l, n) {
+    let f = Math.min(Math.max(l[Q.L.FILLED], l[Q.L.LENGTH]), Q.STEPS);
+    if (f && n > f) {
+      const s0 = l[Q.L.START] % Q.STEPS;
+      for (let k = 0; k < Math.min(l[Q.L.LANES], Q.MAX_LANES); k++) {
+        const at = (i) => Q.laneAddr(k) + 2 * ((s0 + i) % Q.STEPS);
+        for (let i = f; i < n; i++) l.copyWithin(at(i), at(i % f), at(i % f) + 2);
+      }
+      f = n;
+    }
+    l[Q.L.LENGTH] = n;
+    l[Q.L.FILLED] = Math.max(f, n);
   }
 
   // the tempo playing: the own tempo of the arrangement recalled last, else the project's
@@ -301,14 +317,14 @@ export class SeqUnit {
     const b64 = (b) => btoa(String.fromCharCode(...b));
     return { proj: b64(this.proj), arrs: b64(this.arrs), lines: Object.fromEntries([...this.lines].map(([i, b]) => [i, b64(b)])) };
   }
-  static fromJSON(o) {
+  static fromJSON(o, fw) {
     const bytes = (s, n) => {
       const b = Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
       if (b.length !== n) throw new Error('bad size');
       return b;
     };
     return new SeqUnit({
-      proj: bytes(o.proj, Q.PROJ_SIZE), arrs: bytes(o.arrs, Q.ARRS_SIZE),
+      fw, proj: bytes(o.proj, Q.PROJ_SIZE), arrs: bytes(o.arrs, Q.ARRS_SIZE),
       lines: new Map(Object.entries(o.lines || {}).map(([i, s]) => [Number(i), bytes(s, Q.LINE_SIZE)])),
     });
   }

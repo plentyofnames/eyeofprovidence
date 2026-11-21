@@ -23,7 +23,7 @@ import { demoSequencer } from './demo.js';
 
 const MOCK_KEY = 'eye-mock-store';
 const MOCK_SEQ_KEY = 'eye-mock-seq';
-const MOCK_FW = [0, 40];
+const MOCK_FW = [0, 41];
 const PREFS_KEY = 'eye-prefs';
 const CLIP_KEY = 'eye-clip';
 const MIN_FW = [0, 23];
@@ -33,7 +33,8 @@ const S = {
   sel: { page: 0, cell: 0, multi: null }, // multi: a Set of cells when several are selected (bulk editing)
   view: 'pages', // 'pages' | 'import' | 'seq'
   seq: new SeqStore(), // the sequencer (spaces 4-6, 0.39 on)
-  sv: { tab: 'tracks', track: 0, line: null, arr: 0, page: 0, fresh: null }, // the sequencer view: fresh = the track whose lines were read for it
+  sv: { tab: 'tracks', track: 0, line: null, arr: 0, page: 0 }, // the sequencer view
+  seqPaused: null, // {key, failed}: a read of the sequencer view's cancelled or failed, not tried again by itself
   conn: null, // {dev, kind, name, info}
   devState: null, // {mode, page} as the BCR32 last said
   mock: null,
@@ -158,6 +159,11 @@ const dirtyAll = () => S.store.deviceDirtyBytes() + seqDirty();
 const allSummary = () => [S.store.deviceDirtyBytes() ? changeSummary() : '', seqDirty() ? S.seq.summary() : ''].filter(Boolean).join(', ');
 
 function seqEdit(fn, { key = null, label = '' } = {}) {
+  if (S.seq.readOnly) {
+    say('Sequencer read-only: a layout this editor doesn\'t know.', 'error');
+    renderAll();
+    return null;
+  }
   const step = S.history.record(fn, { key, label });
   if (step) scheduleRender();
   return step;
@@ -303,7 +309,8 @@ async function connect() {
     }
     S.store.forgetDevice(); // a fresh link: what its RAM and controller hold is read now
     const kept = S.store.fromDevice(data); // and kept as "as connected" for the session
-    S.seqFailed = null;
+    S.seqPaused = null;
+    S.seq.connected([info.fwMajor, info.fwMinor]);
     // the sequencer (0.39 on): the project and the arrangements now, the lines when shown
     const seqKept = Q.seqSupported(info) ? await job('Reading the sequencer', (j) => readSequencer(j)) : 0;
     S.history.clear(); // the image is the BCR32's now (plus your edits): undo starts here
@@ -337,7 +344,7 @@ async function disconnect(force = false) {
   S.devState = null;
   live.reset();
   renderAll();
-  if (!force) say(S.store.deviceDirtyBytes() ? 'Disconnected. Unsent edits stay here.' : 'Disconnected.');
+  if (!force) say(dirtyAll() ? 'Disconnected. Unsent edits stay here.' : 'Disconnected.');
 }
 
 function onDeviceState(e) {
@@ -393,9 +400,11 @@ async function send() {
     const what = changeSummary();
     j.total = chunks.length + seqChunks.length;
     const t0 = performance.now();
+    const took = () => `(${((performance.now() - t0) / 1000).toFixed(1)} s)`;
     // the sequencer first: its WRITEs play at once (unsaved on the unit until STORE), no RELOAD
-    const seqSent = seqChunks.length ? await sendSequencer(j, seqChunks) : '';
-    if (!ctl) return say(`Sent ${seqSent} (${((performance.now() - t0) / 1000).toFixed(1)} s).`, seqSent.includes('not taken') ? 'error' : 'ok');
+    const seq = seqChunks.length ? await sendSequencer(j) : null;
+    const issues = seq ? seqIssues(seq) : '';
+    if (!ctl) return say(`Sent ${seq.sent || 'nothing'} ${took()}.${issues}`, issues ? 'error' : 'ok');
     // Written into the BCR32's RAM first (st.written); only RELOAD makes it use and keep them.
     // Until RELOAD answers 21, nothing counts as stored: a Cancel or an error leaves the written
     // bytes to send (and a Read meanwhile keeps the stored bytes as their baseline), and the next
@@ -441,106 +450,65 @@ async function send() {
     st.committed();
     live.reset(); // RELOAD drops the RAM edits; the image has them now
     syncEdits();
-    say(`Sent ${[what, seqSent].filter(Boolean).join('; ')} (${((performance.now() - t0) / 1000).toFixed(1)} s). Stored.`, 'ok');
+    say(`Sent ${[what, seq?.sent].filter(Boolean).join('; ')} ${took()}. Stored.${issues}`, issues ? 'error' : 'ok');
   });
 }
 
-// The sequencer's changed fields, one WRITE each run (seqChunks), then read back: the project
-// whole (a machine sets its senders too), each arrangement and line head written. What the BCR32
-// didn't take (out of range on the unit) shows its value again and is counted.
-async function sendSequencer(j, chunks) {
-  const dev = S.conn.dev;
-  const what = S.seq.summary();
-  const done = [];
-  for (const c of chunks) {
-    if (j.cancelled) throw new Error('Send cancelled.');
-    if (!S.conn) throw new Error('BCR32 disconnected.');
-    try {
-      await dev.write(c.addr, c.data, c.space);
-    } catch (e) {
-      logLine('!', null, e.message);
-      throw new Error(e.status === 1 ? `The BCR32 refused a ${['', '', '', '', 'project', 'arrangement', 'line'][c.space]} write. The rest stays to send.` : 'Send stopped. Send again.');
-    }
-    c.region.written(c.off, c.data);
-    done.push(c);
-    j.done++;
-    progress();
+// The sequencer's changed fields, then read back (SeqStore.send): {sent, refused, notTaken}.
+async function sendSequencer(j) {
+  try {
+    return await S.seq.send(S.conn.dev, {
+      stop: () => (j.cancelled ? 'Send cancelled.' : !S.conn ? 'BCR32 disconnected.' : null),
+      step: () => (j.done++, progress()),
+    });
+  } catch (e) {
+    if (e.stopped) throw e;
+    logLine('!', null, e.message);
+    throw new Error(j.cancelled ? 'Send cancelled.' : 'Send stopped. Send again.');
+  } finally {
+    scheduleRender();
   }
-  j.label = 'Reading back';
-  const seq = S.seq;
-  if (done.some((c) => c.region === seq.proj)) seq.proj.fromDevice(0, await dev.readRange(Q.SP.PROJECT, 0, Q.PROJ_SIZE));
-  for (const a of new Set(done.filter((c) => c.region === seq.arrs).map((c) => Math.floor(c.off / Q.ARR_SIZE)))) {
-    seq.arrs.fromDevice(Q.arrAddr(a), await dev.read(Q.arrAddr(a), Q.ARR_SIZE, Q.SP.ARRS));
-  }
-  for (const r of new Set(done.map((c) => c.region).filter((r) => r.space === Q.SP.LINES))) await readLine(r.t, r.n, r.lanes);
-  let refused = 0;
-  for (const c of done) for (let k = 0; k < c.data.length; k++) if (c.region.dev[c.off + k] !== c.data[k]) refused++;
-  return what + (refused ? `, ${refused} byte${refused === 1 ? '' : 's'} not taken` : '');
+}
+// What the BCR32 didn't take of a Send, in a few words, or ''
+function seqIssues({ refused, notTaken }) {
+  const few = (xs) => xs.slice(0, 3).join(', ') + (xs.length > 3 ? ` and ${xs.length - 3} more` : '');
+  return (refused.length ? ` Refused, edits dropped: ${few(refused)}.` : '') + (notTaken.length ? ` Not taken: ${few(notTaken)}.` : '');
 }
 
 // The project and the arrangements (19 READs); the lines are read when shown.
 async function readSequencer(j) {
-  const dev = S.conn.dev;
   j.total = Math.ceil(Q.PROJ_SIZE / 256) + Math.ceil(Q.ARRS_SIZE / 256);
   j.done = 0;
-  const step = () => (j.done++, progress());
-  const proj = await dev.readRange(Q.SP.PROJECT, 0, Q.PROJ_SIZE, step);
-  const arrs = await dev.readRange(Q.SP.ARRS, 0, Q.ARRS_SIZE, step);
-  const kept = S.seq.proj.fromDevice(0, proj) + S.seq.arrs.fromDevice(0, arrs);
-  S.seq.staleAll();
-  S.sv.fresh = null;
-  return kept;
+  return S.seq.readAll(S.conn.dev, () => (j.done++, progress()));
 }
 
 // A track's 64 line heads (64 READs of 0x40): which lines hold something, their settings.
 async function readHeads(t, j) {
-  const dev = S.conn.dev;
+  if (S.seq.trackState(t) === 'read') return; // a 37's refresh read them meanwhile
   j.total = Q.LINES;
-  for (let n = 0; n < Q.LINES; n++) {
-    if (j.cancelled || !S.conn) throw new Error('cancelled');
-    const r = S.seq.line(t, n);
-    r.fromDevice(0, await dev.read(Q.lineAddr(t, n), Q.HEAD_SIZE, Q.SP.LINES));
-    r.head = true;
-    r.stale = false;
-    j.done = n + 1;
-    progress();
-  }
-  S.seq.tracks.set(t, 'read');
-  S.sv.fresh = t;
+  await S.seq.readHeads(S.conn.dev, t, { stop: () => (j.cancelled || !S.conn ? 'cancelled' : null), step: (k) => ((j.done = k), progress()) });
 }
 
-// One line's head, and its lanes (up to 15 x 128 bytes) when asked.
-async function readLine(t, n, lanes = true) {
-  const dev = S.conn.dev;
-  const r = S.seq.line(t, n);
-  r.fromDevice(0, await dev.read(Q.lineAddr(t, n), Q.HEAD_SIZE, Q.SP.LINES));
-  r.head = true;
-  r.stale = false;
-  if (!lanes) return;
-  const hd = Q.readHead(r.img);
-  if (hd.has && hd.lanes) r.fromDevice(Q.LANES_AT, await dev.readRange(Q.SP.LINES, Q.lineAddr(t, n) + Q.LANES_AT, Q.LANE_SIZE * hd.lanes));
-  r.lanes = true;
-  r.lanesStale = false;
-}
-
-// The sequencer view shows track t, line n: read what it needs and hasn't (lazily, one job).
+// The sequencer view shows track t, line n: read what it needs and hasn't (lazily, one job). A
+// read cancelled or failed isn't tried again by itself (S.seqPaused; the view offers Read); a
+// cancelled one is, once the view needs another.
 let needBusy = false;
 function need(t, n) {
   if (!seqOk() || needBusy || S.job || !S.seq.loaded) return;
-  const st = S.seq.trackState(t);
-  const heads = !st || (st === 'stale' && S.sv.fresh !== t);
+  const heads = S.seq.trackState(t) !== 'read';
   const r = S.seq.peek(t, n);
   const line = !heads && !!r && (r.stale || (Q.readHead(r.img).has && (!r.lanes || r.lanesStale)));
   if (!heads && !line) return;
   const key = `${t}/${heads ? 'h' : n}`;
-  if (S.seqFailed === key) return; // not again until a Read or a new link
+  if (S.seqPaused?.key === key) return;
+  if (S.seqPaused && !S.seqPaused.failed) S.seqPaused = null;
   needBusy = true;
   setTimeout(async () => {
     try {
       if (heads) await job(`Reading track ${t + 1}`, (j) => readHeads(t, j));
-      else await job(`Reading ${Q.lineName(n)}`, () => readLine(t, n, true));
+      else await job(`Reading ${Q.lineName(n)}`, () => (S.conn ? S.seq.readLine(S.conn.dev, t, n, true) : Promise.reject(new Error('cancelled'))));
     } catch (e) {
-      S.seqFailed = key;
+      S.seqPaused = { key, failed: !(e?.name === 'AbortError' || e?.message === 'cancelled') };
       showError(e);
     } finally {
       needBusy = false;
@@ -548,9 +516,14 @@ function need(t, n) {
     }
   }, 0);
 }
+// The view's Read after a cancel or a failure
+function retryNeed() {
+  S.seqPaused = null;
+  renderAll();
+}
 
-// A 37 from the unit (an edit there, a recall, a seam's line change, a WRITE): the project and
-// the arrangements again, the line shown and the line its track plays; the other lines when shown.
+// A 37 from the unit (an edit there, a recall, a seam's line change, a WRITE): SeqStore.refresh,
+// with the line shown and the line its track plays read now while the tracks are shown.
 let seqTimer = 0;
 function scheduleSeqRefresh() {
   if (seqTimer) return;
@@ -564,14 +537,8 @@ async function seqRefresh() {
   await quiet(async () => {
     const dev = S.conn?.dev;
     if (!dev || !seqOk()) return;
-    S.seq.proj.fromDevice(0, await dev.readRange(Q.SP.PROJECT, 0, Q.PROJ_SIZE));
-    S.seq.arrs.fromDevice(0, await dev.readRange(Q.SP.ARRS, 0, Q.ARRS_SIZE));
-    S.seq.staleAll();
-    const t = S.sv.track;
-    if (S.view === 'seq' && S.sv.tab === 'tracks' && S.sv.fresh === t) {
-      const playing = Q.readTrack(S.seq.proj.img, t).playing;
-      for (const n of new Set([S.sv.line, playing])) if (n < Q.LINES && S.seq.peek(t, n)?.head) await readLine(t, n, n === S.sv.line);
-    }
+    const shown = S.view === 'seq' && S.sv.tab === 'tracks';
+    await S.seq.refresh(dev, shown ? { t: S.sv.track, n: S.sv.line } : {});
   });
   scheduleRender();
 }
@@ -581,7 +548,7 @@ async function reread() {
   await job('Reading', async (j) => {
     const data = await S.conn.dev.readAll((k, n) => ((j.done = k), (j.total = n), progress()));
     const kept = S.store.fromDevice(data);
-    S.seqFailed = null;
+    S.seqPaused = null;
     const seqKept = seqOk() ? await readSequencer(j) : 0;
     S.history.clear();
     live.reset();
@@ -590,19 +557,26 @@ async function reread() {
   }).catch(showError);
 }
 
+// Back to what the BCR32 holds, in the view shown (the pages, or the sequencer), as an edit.
 function discard() {
+  if (S.view === 'seq') {
+    if (S.seq.loaded && seqEdit(() => S.seq.revertAll(), { label: 'discard' })) say('Sequencer back to the BCR32\'s. ⌘Z brings the edits back.');
+    return;
+  }
   const base = S.store.dev ?? S.store.file;
-  if (!base && !S.seq.loaded) return;
-  const done = edit(() => {
-    if (base) img().set(base);
-    S.seq.revertAll(); // the sequencer's edits too: back to what the BCR32 holds
-  }, { label: 'discard', header: false });
-  if (done) say(`Back to ${S.store.dev || !base ? 'the BCR32' : S.store.fileName}. ⌘Z brings the edits back.`);
+  if (!base) return;
+  const done = edit(() => img().set(base), { label: 'discard', header: false });
+  if (done) say(`Back to ${S.store.dev ? 'the BCR32' : S.store.fileName}. ⌘Z brings the edits back.`);
 }
 
-// The image the BCR32 had when the session connected, as an edit (so it goes back to the unit
-// with Send, and ⌘Z undoes it): a Send is reversible even once the history is gone.
+// What the BCR32 had when the session connected, in the view shown, as an edit (so it goes back
+// to the unit with Send, and ⌘Z undoes it): a Send is reversible even once the history is gone.
+// The sequencer's lines: as first read since.
 function asConnected() {
+  if (S.view === 'seq') {
+    if (seqEdit(() => S.seq.asConnected(), { label: 'as connected' })) say(`Sequencer as connected: ${S.seq.summary() || 'nothing'} to send. ⌘Z brings the edits back.`);
+    return;
+  }
   const c = S.store.connected;
   if (!c) return;
   if (edit(() => img().set(c), { label: 'as connected', header: false })) say(`Back to the image the BCR32 had when you connected: ${changeSummary() || 'nothing'} to send. ⌘Z brings the edits back.`);
@@ -793,8 +767,10 @@ function undoRedo(redo) {
   const step = redo ? S.history.redo() : S.history.undo();
   if (!step) return;
   S.store.touch(step.changes.keys());
+  S.seq.tidy(); // an undone edit of a line emptied on the unit since can't be sent
   const first = step.changes.keys().next().value;
   const sq = first >= M.SIZE ? SeqStore.locate(first) : null;
+  if (!sq && S.view === 'seq') S.view = 'pages'; // a controller step: show it there
   if (sq) { // the sequencer: show where the step was
     S.view = 'seq';
     if (sq.space === Q.SP.ARRS) Object.assign(S.sv, { tab: 'arrs', arr: sq.a });
@@ -840,9 +816,14 @@ function renderToolbar() {
   $('#reread').disabled = !info || busy;
   $('#undo').disabled = !S.history.canUndo;
   $('#redo').disabled = !S.history.canRedo;
-  $('#discard').disabled = busy || !((S.store.dev ?? S.store.file) && (S.store.dev ? S.store.deviceDirtyBytes() : S.store.unsaved())) && !seqDirty();
-  $('#asconnected').disabled = busy || !S.store.connected || !differs(img(), S.store.connected);
-  $('#asconnected').hidden = !S.store.connected;
+  const sq = S.view === 'seq';
+  $('#discard').disabled = busy || (sq ? !seqDirty() : !((S.store.dev ?? S.store.file) && (S.store.dev ? S.store.deviceDirtyBytes() : S.store.unsaved())));
+  $('#discard').title = sq ? 'The sequencer back to what the BCR32 holds (undoable)' : 'The pages back to what the BCR32 holds (undoable)';
+  const ac = $('#asconnected');
+  ac.hidden = sq ? !S.seq.loaded : !S.store.connected;
+  ac.disabled = busy || (sq ? S.seq.readOnly || !S.seq.differsFromConnected() : !S.store.connected || !differs(img(), S.store.connected));
+  ac.title = sq ? 'The sequencer back to what the BCR32 had when you connected; lines as first read (undoable; Send puts it back)'
+    : 'Back to the image the BCR32 had when you connected (undoable; Send puts it back)';
   $('#save').disabled = busy || !S.store.loaded;
   $('#import').classList.toggle('on', S.view === 'import');
   document.body.classList.toggle('connected', !!info);
@@ -883,7 +864,7 @@ function seqCtx() {
       h('button', { class: 'primary', onclick: () => (($('#target').value = 'mock'), connect()) }, 'Demo BCR32'),
       h('button', { onclick: () => (($('#target').value = 'midi'), renderToolbar(), connect()) }, 'Connect BCR32')) };
   }
-  return { S, edit: seqEdit, render: renderAll, need, note, ui: { numField, selectField, check } };
+  return { S, edit: seqEdit, render: renderAll, need, retry: retryNeed, note, ui: { numField, selectField, check } };
 }
 
 function HEXAGRAM() {
@@ -1069,12 +1050,15 @@ function nameInput(key, value, onInput, disabled, placeholder) {
   });
 }
 
-function numField(key, value, min, max, onCommit, disabled) {
+// A number box: commits on change, clamped to min-max (an emptied box keeps its value). scale:
+// it shows value / scale, with as many decimals (a tempo of BPM x 100: 100).
+function numField(key, value, min, max, onCommit, disabled, scale = 1) {
+  const dec = Math.round(Math.log10(scale));
   return h('input', {
-    type: 'number', class: 'num', min, max, step: 1, value: String(value), disabled, dataset: { key },
+    type: 'number', class: 'num', min: min / scale, max: max / scale, step: 1 / scale, value: (value / scale).toFixed(dec), disabled, dataset: { key },
     onchange: (ev) => {
-      let v = Math.round(Number(ev.target.value));
-      if (!Number.isFinite(v)) v = value;
+      let v = Math.round(Number(ev.target.value) * scale);
+      if (ev.target.value.trim() === '' || !Number.isFinite(v)) v = value;
       onCommit(Math.max(min, Math.min(max, v)));
     },
   });

@@ -2,8 +2,9 @@
 // lines (settings editable, steps shown), the arrangements. Built by app.js into #main; every
 // change goes through ctx.edit (one undo step, collected until Send).
 //
-// ctx: {S, edit(fn, {key, label}), render(), need(t, n), ui: {numField, selectField, check},
-//       note: null or the reason it can't show (firmware, offline)}
+// ctx: {S, edit(fn, {key, label}), render(), need(t, n), retry() (a read cancelled or failed),
+//       ui: {numField, selectField, check}, note: null or the reason it can't show (firmware, offline)}
+// What the unit's firmware lacks (S.seq.fw, seq.js fwHas) isn't shown.
 
 import { h } from './dom.js';
 import * as Q from './seq.js';
@@ -15,6 +16,8 @@ const opts = (labels, from = 0) => labels.map((label, k) => ({ value: k + from, 
 let ctx;
 let ui;
 let S;
+const has = (since) => Q.fwHas(S.seq.fw, since);
+const paused = (key) => S.seqPaused?.key === key;
 
 export function seqView(c) {
   ctx = c;
@@ -29,6 +32,7 @@ export function seqView(c) {
   const bar = h('div', { class: 'sq-bar' },
     h('div', { class: 'tabs pages sq-tabs' }, tabs.map(([k, label, dirty]) =>
       h('button', { class: (sv.tab === k ? 'on' : '') + (dirty ? ' dirty' : ''), onclick: () => ((sv.tab = k), ctx.render()) }, h('b', {}, label)))),
+    seq.readOnly ? h('span', { class: 'sq-now', title: `Its layout: version ${p.version}, ${p.tracks} tracks of ${p.trackBytes} bytes, ${p.arrs} arrangements, ${p.lines} lines. This editor knows version 1, 16 of 32, 64, 64.` }, 'read-only') : null,
     h('span', { class: 'sq-now', title: 'On the BCR32: the arrangement recalled last, the tempo playing' },
       `${Q.arrName(p.arrLast)} · ${bpm(p.tempoNow)} BPM`));
   const body = sv.tab === 'project' ? projectTab(p) : sv.tab === 'arrs' ? arrsTab(p) : tracksTab(p);
@@ -45,15 +49,15 @@ function srow(label, control, { dirty = false, enabled = true, hint, title } = {
 function box(title, children, { cls = '', extra = null } = {}) {
   return h('section', { class: 'sq-box ' + cls }, h('h3', {}, h('span', {}, title), extra), children);
 }
-function bpmField(key, value, onCommit, disabled) {
-  return h('input', {
-    type: 'number', class: 'num', min: 30, max: 300, step: 0.01, value: bpm(value), disabled, dataset: { key },
-    onchange: (ev) => {
-      const v = Math.round(Number(ev.target.value) * 100);
-      onCommit(Number.isFinite(v) ? Math.max(3000, Math.min(30000, v)) : value);
-    },
-  });
+const bpmField = (key, value, onCommit, disabled) => ui.numField(key, value, 3000, 30000, onCommit, disabled, 100); // BPM x 100
+// A chain with its first (end 0) or last (end 1) line picked as v: first before last, or none
+function chainWith(chain, end, v) {
+  if (v === Q.NONE) return null;
+  const [lo, hi] = chain ?? [Q.NONE, Q.NONE];
+  return end ? [lo === Q.NONE || lo >= v ? Math.max(v - 1, 0) : lo, v] : [v, hi === Q.NONE || hi <= v ? Math.min(v + 1, Q.LINES - 1) : hi];
 }
+// What a read cancelled or failed left: not read, and a button to read it
+const notRead = (text) => h('p', { class: 'hint' }, text, ' ', h('button', { class: 'small', onclick: () => ctx.retry() }, 'Read'));
 const trackLabel = (t) => `${t + 1} ${Q.MACHINE_SHORT[Q.readTrack(S.seq.proj.img, t).machine] ?? '?'}`;
 const lineOptions = (none = false) => [...(none ? [{ value: Q.NONE, label: 'none' }] : []), ...range(0, Q.LINES).map((n) => ({ value: n, label: Q.lineName(n) }))];
 
@@ -71,13 +75,13 @@ function projectTab(p) {
     srow('Shuffle', ui.selectField('pshuffle', range(0, 26).map((v) => ({ value: v, label: `${50 + v} %` })), p.shuffle, set('shuffle', 'shuffle')), { dirty: ch(Q.P.SHUFFLE) }),
     srow('Sync', ui.selectField('psync', opts(Q.SYNCS), p.sync, set('sync', 'sync')), { dirty: ch(Q.P.SYNC) }),
     srow('Clock in', ui.selectField('pclock', opts(Q.CLOCK_INS), p.clockIn, set('clockIn', 'clock in')), { dirty: ch(Q.P.CLOCK_IN) }),
-    srow('Clock out', ui.selectField('pclockout', Q.CLOCK_OUTS.map(([value, label]) => ({ value, label })), p.clockOut, set('clockOut', 'clock out')),
-      { dirty: ch(Q.P.CLOCK_OUT), title: 'MIDI clock, Start and Stop' }),
+    has(40) ? srow('Clock out', ui.selectField('pclockout', Q.CLOCK_OUTS.map(([value, label]) => ({ value, label })), p.clockOut, set('clockOut', 'clock out')),
+      { dirty: ch(Q.P.CLOCK_OUT), title: 'MIDI clock, Start and Stop' }) : null,
     srow('PC in', ui.selectField('ppcin', opts(Q.PC_INS), p.pcIn, set('pcIn', 'PC in')), { dirty: ch(Q.P.PC_IN) }),
     srow('PC out', ui.selectField('ppcout', opts(Q.PC_OUTS), p.pcOut, set('pcOut', 'PC out')), { dirty: ch(Q.P.PC_OUT) }),
     srow('PC channel', ui.selectField('ppcch', range(0, 16).map((v) => ({ value: v, label: String(v + 1) })), p.pcCh, set('pcCh', 'PC channel')), { dirty: ch(Q.P.PC_CH) }),
-    srow('Transpose', ui.selectField('ptrch', [{ value: 0, label: 'off' }, ...range(1, 17).map((v) => ({ value: v, label: `ch ${v}` }))], p.transposeCh,
-      set('transposeCh', 'transpose channel')), { dirty: ch(Q.P.TRANSPOSE_CH), title: 'Notes on this channel transpose the tracks that follow (C3: none)' }),
+    has(40) ? srow('Transpose', ui.selectField('ptrch', [{ value: 0, label: 'off' }, ...range(1, 17).map((v) => ({ value: v, label: `ch ${v}` }))], p.transposeCh,
+      set('transposeCh', 'transpose channel')), { dirty: ch(Q.P.TRANSPOSE_CH), title: 'Notes on this channel transpose the tracks that follow (C3: none)' }) : null,
     srow('Scale', ui.selectField('pscale', scaleOpts, p.scale, set('scale', 'scale')), { dirty: ch(Q.P.SCALE, 2), title: 'The default for lines without their own' }),
     srow('Root', ui.selectField('proot', opts(Q.ROOTS), p.root, set('root', 'root')), { dirty: ch(Q.P.ROOT) }),
     srow('Reset', ui.selectField('preset', [{ value: 0, label: 'off' }, ...range(1, 65).map((v) => ({ value: v, label: `${v} steps` }))], p.reset, set('reset', 'reset')),
@@ -86,7 +90,7 @@ function projectTab(p) {
       { dirty: ch(Q.P.CHANGE), enabled: !p.reset, title: 'The seam while the reset is off' }),
     srow('Recalled', h('span', { class: 'ro' }, Q.arrName(p.arrLast)), { title: 'The arrangement recalled last (read-only)' }),
     srow('Playing', h('span', { class: 'ro' }, `${bpm(p.tempoNow)} BPM`), { title: 'The tempo playing (read-only)' }),
-    srow('Transposed', h('span', { class: 'ro' }, p.transpose > 0 ? `+${p.transpose}` : String(p.transpose)), { title: 'The keyboard\'s transpose now (read-only)' })));
+    has(40) ? srow('Transposed', h('span', { class: 'ro' }, p.transpose > 0 ? `+${p.transpose}` : String(p.transpose)), { title: 'The keyboard\'s transpose now (read-only)' }) : null));
   return h('div', { class: 'sq-cols' }, proj, jacksBox(p));
 }
 
@@ -98,7 +102,7 @@ function jacksBox(p) {
     const jk = p.jacks[j];
     const cv = j < 4;
     const none = jk.track === Q.NONE;
-    const kinds = opts(cv ? Q.CV_KINDS : Q.GATE_KINDS).slice(1);
+    const kinds = opts(cv ? Q.cvKinds(none ? null : Q.readTrack(img, jk.track).machine) : Q.GATE_KINDS).slice(1);
     if (!cv && !none && Q.readTrack(img, jk.track).machine === Q.M.KNIGHTS) kinds[2].label = 'record'; // its accent gate is the record
     const setJ = (track, kind) => ctx.edit(() => Q.setJack(img, j, track, kind), { label: Q.JACK_NAMES[j] });
     const high = Q.jackHigh(img, j);
@@ -152,13 +156,15 @@ function trackBox(t, tr) {
       name ? h('span', { class: 'hint' }, name) : null,
     ], { dirty: ch(w ? Q.T.B_TYPE : Q.T.A_TYPE, 2) });
   };
+  const machines = Q.machinesFor(S.seq.fw).map((m) => ({ value: m, label: Q.MACHINES[m] }));
+  if (!machines.some((o) => o.value === tr.machine)) machines.push({ value: tr.machine, label: Q.MACHINES[tr.machine] ?? `machine ${tr.machine}`, disabled: true });
   const rows = [
-    srow('Machine', ui.selectField('tmach', Q.MACHINE_ORDER.map((m) => ({ value: m, label: Q.MACHINES[m] })), tr.machine, set('machine')), { dirty: ch(Q.T.MACHINE) }),
+    srow('Machine', ui.selectField('tmach', machines, tr.machine, set('machine')), { dirty: ch(Q.T.MACHINE) }),
     srow('Channel', ui.selectField('tch', range(0, 16).map((v) => ({ value: v, label: String(v + 1) })), tr.channel, set('channel')), { dirty: ch(Q.T.CHANNEL) }),
     srow('Output', ui.selectField('tout', opts(Q.OUTPUTS), tr.output, set('output')), { dirty: ch(Q.T.OUTPUT) }),
     sender(0), sender(1),
     srow('Muted', ui.check('tmute', tr.muted, true, '', set('muted')), { dirty: ch(Q.T.MUTED) }),
-    srow('Transpose', ui.check('tfollows', tr.follows, true, 'follows', set('follows')), { dirty: ch(Q.T.FOLLOWS), title: 'It follows the keyboard\'s transpose' }),
+    has(40) ? srow('Transpose', ui.check('tfollows', tr.follows, true, 'follows', set('follows')), { dirty: ch(Q.T.FOLLOWS), title: 'It follows the keyboard\'s transpose' }) : null,
   ];
   if (tr.machine === Q.M.PLAITS) {
     rows.push(
@@ -188,9 +194,9 @@ function trackBox(t, tr) {
 function chainRow(key, chain, onSet, dirty, enabled = true) {
   const [lo, hi] = chain ?? [Q.NONE, Q.NONE];
   return srow('Chain', [
-    ui.selectField(key + 'a', lineOptions(true), lo, (v) => onSet(v === Q.NONE ? null : [v, hi === Q.NONE || hi <= v ? Math.min(v + 1, Q.LINES - 1) : hi]), !enabled),
+    ui.selectField(key + 'a', lineOptions(true), lo, (v) => onSet(chainWith(chain, 0, v)), !enabled),
     h('span', { class: 'hint' }, '–'),
-    ui.selectField(key + 'b', lineOptions(true), hi, (v) => onSet(v === Q.NONE ? null : [lo === Q.NONE || lo >= v ? Math.max(v - 1, 0) : lo, v]), !enabled),
+    ui.selectField(key + 'b', lineOptions(true), hi, (v) => onSet(chainWith(chain, 1, v)), !enabled),
   ], { dirty, enabled, title: 'Lines first to last, each once through, then the first again' });
 }
 
@@ -217,14 +223,14 @@ function linesBox(t, tr) {
     h('span', { class: 'sq-cell' }, ''), 'empty');
   return box('Lines', [h('div', { class: 'sq-picker' }, cells), legend], {
     cls: 'lines',
-    extra: state === 'stale' ? h('span', { class: 'hint' }, ' · changed on the unit') : !state ? h('span', { class: 'hint' }, ' · not read') : null,
+    extra: state === 'stale' ? h('span', { class: 'hint' }, ' · changed on the unit') : !state && !paused(`${t}/h`) ? h('span', { class: 'hint' }, ' · not read') : null,
   });
 }
 
 function lineBox(t, n, tr) {
   const r = S.seq.peek(t, n);
   const title = `Line ${Q.lineName(n)}`;
-  if (!r?.head) return box(title, h('p', { class: 'hint' }, S.conn?.info ? 'Reading…' : 'Not read.'), { cls: 'line' });
+  if (!r?.head) return box(title, paused(`${t}/h`) ? notRead('Not read.') : h('p', { class: 'hint' }, S.conn?.info ? 'Reading…' : 'Not read.'), { cls: 'line' });
   const img = r.img;
   const hd = Q.readHead(img);
   const p = Q.readProject(S.seq.proj.img);
@@ -257,7 +263,7 @@ function stepsBox(t, n, tr) {
   const head = h('div', { class: 'sq-steps-head' },
     h('h3', { title: `The steps hold something up to ${hd.filled}` }, 'Steps', h('span', { class: 'hint' }, ` · ${Q.lineName(n)} · ${hd.length} from ${hd.start + 1}`)),
     h('div', { class: 'seg' }, [0, 1].map((pg) => h('button', { class: sv.page === pg ? 'on' : '', onclick: () => ((sv.page = pg), ctx.render()) }, pg ? '33–64' : '1–32'))));
-  if (!r.lanes) return h('section', { class: 'sq-steps' }, head, h('p', { class: 'hint' }, S.conn?.info ? 'Reading the steps…' : 'Steps not read.'));
+  if (!r.lanes) return h('section', { class: 'sq-steps' }, head, paused(`${t}/${n}`) ? notRead('Steps not read.') : h('p', { class: 'hint' }, S.conn?.info ? 'Reading the steps…' : 'Steps not read.'));
   const lanes = hd.ids.map((id, k) => ({ id, k, v: Q.readLane(r.img, k) }));
   const shown = lanes.filter((l) => Q.laneKnown(l.id));
   const mute = lanes.find((l) => l.id === Q.LANE.MUTE)?.v;
@@ -306,7 +312,7 @@ function arrBox(a, p) {
   const title = Q.arrName(a);
   if (!ar.used) {
     return box(title, [h('p', { class: 'hint' }, 'Empty.'),
-      h('button', { class: 'small', title: 'Every track set, the project\'s tempo (as the BCR32 makes one)', onclick: () => useArr(a) }, 'Use')], { cls: 'arr' });
+      h('button', { class: 'small', title: 'Every track set, the project\'s tempo (as the BCR32 makes one)', onclick: () => ctx.edit(() => S.seq.useArr(a), { label: `use ${Q.arrName(a)}` }) }, 'Use')], { cls: 'arr' });
   }
   return box(title, [h('div', { class: 'fields' },
     srow('Tempo', [
@@ -314,29 +320,9 @@ function arrBox(a, p) {
       bpmField('atempo', ar.ownTempo ? ar.tempo : p.tempo, set('tempo'), !ar.ownTempo),
     ], { dirty: r.changed(base + Q.A.OWN_TEMPO, 3), hint: ar.ownTempo ? 'BPM' : 'the project\'s' })),
   a === p.arrLast ? h('p', { class: 'hint' }, 'Recalled last.') : null,
-  h('button', { class: 'small danger-outline', title: 'Clears it on the BCR32 with Send (undoable here)', onclick: () => clearArr(a) }, 'Clear')],
+  h('button', { class: 'small danger-outline', title: 'Send deletes it on the BCR32, its saved version too. ⌘Z here brings it back.',
+    onclick: () => ctx.edit(() => S.seq.clearArr(a), { label: `clear ${Q.arrName(a)}` }) }, 'Clear')],
   { cls: 'arr', extra: r.changed(base + Q.A.USED) ? h('span', { class: 'dot' }) : null });
-}
-
-// An unused arrangement made used as the BCR32 makes one on a WRITE: every track set, the project's tempo.
-function useArr(a) {
-  const img = S.seq.arrs.img;
-  const tempo = Q.readProject(S.seq.proj.img).tempo;
-  ctx.edit(() => {
-    Q.setArr(img, a, 'used', 1);
-    Q.setArr(img, a, 'set', 0xFFFF);
-    Q.setArr(img, a, 'ownTempo', 0);
-    Q.setArr(img, a, 'tempo', tempo);
-  }, { label: `use ${Q.arrName(a)}` });
-}
-// Cleared: byte 0 = 0, the rest back to what the BCR32 holds (a WRITE there would make it used again).
-function clearArr(a) {
-  const r = S.seq.arrs;
-  const base = Q.arrAddr(a);
-  ctx.edit(() => {
-    if (r.dev) r.img.set(r.dev.subarray(base, base + Q.ARR_SIZE), base);
-    r.img[base + Q.A.USED] = 0;
-  }, { label: `clear ${Q.arrName(a)}` });
 }
 
 function arrTracks(a) {
@@ -357,8 +343,8 @@ function arrTracks(a) {
       h('td', {}, ui.selectField(`al${t}`, lineOptions(), x.line, (v) => set(t, 'line')({ line: v }), off)),
       h('td', {}, ui.check(`am${t}`, x.muted, !off, '', (v) => set(t, 'mute')({ muted: v }))),
       h('td', { class: 'chain' },
-        ui.selectField(`ac${t}a`, lineOptions(true), lo, (v) => set(t, 'chain')({ chain: v === Q.NONE ? null : [v, hi === Q.NONE || hi <= v ? Math.min(v + 1, Q.LINES - 1) : hi] }), off),
-        ui.selectField(`ac${t}b`, lineOptions(true), hi, (v) => set(t, 'chain')({ chain: v === Q.NONE ? null : [lo === Q.NONE || lo >= v ? Math.max(v - 1, 0) : lo, v] }), off)));
+        ui.selectField(`ac${t}a`, lineOptions(true), lo, (v) => set(t, 'chain')({ chain: chainWith(x.chain, 0, v) }), off),
+        ui.selectField(`ac${t}b`, lineOptions(true), hi, (v) => set(t, 'chain')({ chain: chainWith(x.chain, 1, v) }), off)));
   });
   return box('Tracks', h('div', { class: 'sq-arr-wrap' }, h('table', { class: 'sq-arr' + (off ? ' off' : '') },
     h('thead', {}, h('tr', {}, h('th', {}, 'Track'), h('th', { title: 'It sets this track; else the track stays as it is' }, 'Sets'), h('th', {}, 'Line'), h('th', {}, 'Muted'), h('th', {}, 'Chain'))),

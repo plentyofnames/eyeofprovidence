@@ -10,6 +10,10 @@ import { MAX_CHUNK } from './proto.js';
 export const SP = { PROJECT: 4, ARRS: 5, LINES: 6 };
 export const MIN_FW = [0, 39];
 export const seqSupported = (info) => !!info && (info.fwMajor > MIN_FW[0] || (info.fwMajor === MIN_FW[0] && info.fwMinor >= MIN_FW[1]));
+// What a field or a value needs: `since`, the minor version of 0.x that has it (0.40 adds clock
+// out, the transpose, a track's follows; 0.41 the CC machine and its CC 3-8). fw [major, minor];
+// none known: all of it.
+export const fwHas = (fw, since) => !fw || !since || fw[0] > 0 || fw[1] >= since;
 
 export const TRACKS = 16;
 export const LINES = 64; // a track's lines: T1-1 ... T4-16
@@ -20,6 +24,7 @@ export const PROJ_SIZE = 0x300;
 export const TRACK_AT = 0x100;
 export const TRACK_SIZE = 32;
 export const ARR_SIZE = 64;
+export const ARR_USED = 56; // an arrangement's bytes that hold something (56-63: FF)
 export const ARRS_SIZE = ARRS * ARR_SIZE;
 export const LINE_SIZE = 0x800;
 export const HEAD_SIZE = 0x40; // a line's head: settings and lane ids
@@ -35,6 +40,7 @@ export const L = { HAS: 0, UNSAVED: 1, ENGINE: 2, LENGTH: 3, START: 4, OFFSET: 5
 
 export const trackAddr = (t) => TRACK_AT + TRACK_SIZE * t;
 export const jackAddr = (j) => P.JACKS + 2 * j; // j 0-3: CV 1-4, 4-7: Gate 1-4
+export const JACK_NAMES = ['CV 1', 'CV 2', 'CV 3', 'CV 4', 'Gate 1', 'Gate 2', 'Gate 3', 'Gate 4'];
 export const arrAddr = (a) => ARR_SIZE * a;
 export const lineIndex = (t, n) => LINES * t + n;
 export const lineAddr = (t, n) => LINE_SIZE * lineIndex(t, n);
@@ -42,6 +48,9 @@ export const laneAddr = (k) => LANES_AT + LANE_SIZE * k;
 // T1-1 ... T4-16, as the unit names a line after the key that holds it
 export const lineName = (n) => (n === NONE || n === undefined ? 'none' : `T${(n >> 4) + 1}-${(n & 15) + 1}`);
 export const arrName = (a) => (a === NONE ? 'none' : `arr ${a + 1}`);
+// The head of space 4 this editor reads: version 1, 16 tracks of 32 bytes, 64 arrangements, 64
+// lines a track. Another layout is read-only here.
+export const headOk = (b) => b[0] === 1 && b[1] === TRACKS && b[2] === TRACK_SIZE && b[3] === ARRS && b[4] === LINES;
 
 // ---------------------------------------------------------------- bytes
 
@@ -56,48 +65,59 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0
 
 // ---------------------------------------------------------------- the fields, byte by byte
 
-// Each byte's field: {start, size, kind} with kind 'rw' (a host may write it), 'ro' (read-only:
-// ignored in a WRITE), 'res' (reserved, FF) or 'lane' (a line's steps: a WRITE there is refused).
-// A WRITE takes a field only when it covers it whole, so Send never splits one.
+// Each byte's field: {start, size, kind, since, bits, name} with kind 'rw' (a host may write it),
+// 'ro' (read-only: ignored in a WRITE), 'res' (reserved, FF) or 'lane' (a line's steps: a WRITE
+// there is refused); since, the firmware it needs (fwHas: an older one reads FF there and ignores
+// a WRITE); bits, a mask of one bit a jack or a track (a Read keeps the bits edited here, not the
+// whole field). A WRITE takes a field only when it covers it whole, so Send never splits one.
 function table(size, entries, fill = 'res') {
   const t = new Array(size);
   for (let a = 0; a < size; a++) t[a] = { start: a, size: 1, kind: fill };
-  for (const [off, n, kind] of entries) for (let k = 0; k < n; k++) t[off + k] = { start: off, size: n, kind };
+  for (const [off, n, kind, name, more] of entries) for (let k = 0; k < n; k++) t[off + k] = { start: off, size: n, kind, name, ...more };
   return t;
 }
 const PROJ_TABLE = table(TRACK_AT, [
   [0, 5, 'ro'],
-  [P.TEMPO, 2, 'rw'], [P.SHUFFLE, 1, 'rw'], [P.SYNC, 1, 'rw'], [P.CLOCK_IN, 1, 'rw'], [P.PC_IN, 1, 'rw'], [P.PC_OUT, 1, 'rw'], [P.PC_CH, 1, 'rw'],
-  [P.SCALE, 2, 'rw'], [P.ROOT, 1, 'rw'], [P.RESET, 1, 'rw'], [P.CHANGE, 1, 'rw'],
-  [P.ARR_LAST, 1, 'ro'], [P.TEMPO_NOW, 2, 'ro'], [P.LEVELS, 1, 'rw'],
-  [P.CLOCK_OUT, 1, 'rw'], [P.TRANSPOSE_CH, 1, 'rw'], [P.TRANSPOSE, 1, 'ro'], // 0.40
-  ...Array.from({ length: 8 }, (_, j) => [jackAddr(j), 2, 'rw']), // a jack's track and kind go together
+  [P.TEMPO, 2, 'rw', 'tempo'], [P.SHUFFLE, 1, 'rw', 'shuffle'], [P.SYNC, 1, 'rw', 'sync'], [P.CLOCK_IN, 1, 'rw', 'clock in'],
+  [P.PC_IN, 1, 'rw', 'PC in'], [P.PC_OUT, 1, 'rw', 'PC out'], [P.PC_CH, 1, 'rw', 'PC channel'],
+  [P.SCALE, 2, 'rw', 'scale'], [P.ROOT, 1, 'rw', 'root'], [P.RESET, 1, 'rw', 'reset'], [P.CHANGE, 1, 'rw', 'change'],
+  [P.ARR_LAST, 1, 'ro'], [P.TEMPO_NOW, 2, 'ro'], [P.LEVELS, 1, 'rw', 'levels', { bits: true }],
+  [P.CLOCK_OUT, 1, 'rw', 'clock out', { since: 40 }], [P.TRANSPOSE_CH, 1, 'rw', 'transpose', { since: 40 }], [P.TRANSPOSE, 1, 'ro', '', { since: 40 }],
+  ...Array.from({ length: 8 }, (_, j) => [jackAddr(j), 2, 'rw', JACK_NAMES[j]]), // a jack's track and kind go together
 ]);
 const TRACK_TABLE = table(TRACK_SIZE, [
-  ...Array.from({ length: 13 }, (_, k) => [k, 1, 'rw']),
-  [T.PLAYING, 1, 'ro'], [T.CHAIN, 2, 'rw'], // the chain's first and last go together
-  [T.FOLLOWS, 1, 'rw'], // 0.40: it follows the keyboard's transpose
-  ...Array.from({ length: 6 }, (_, k) => [T.CC_SENDERS + 2 * k, 2, 'rw']), // 0.41: a CC machine's CC 3-8, a type and a CC each
+  [T.MACHINE, 1, 'rw', 'machine'], [T.CHANNEL, 1, 'rw', 'channel'], [T.OUTPUT, 1, 'rw', 'output'],
+  [T.A_TYPE, 2, 'rw', 'CTRL α'], [T.B_TYPE, 2, 'rw', 'CTRL β'], // a sender's type and CC, a pair
+  [T.MUTED, 1, 'rw', 'muted'], [T.CHORD_CC, 1, 'rw', 'chord CC'], [T.CHORD_TRIM, 1, 'rw', 'chord trim'],
+  [T.TIMBRE_CC, 2, 'rw', 'TIMBRE'], [T.WINDOW, 1, 'rw', 'TIME'], // TIMBRE's CC and trim, a pair
+  [T.PLAYING, 1, 'ro'], [T.CHAIN, 2, 'rw', 'chain'], // the chain's first and last go together
+  [T.FOLLOWS, 1, 'rw', 'follows', { since: 40 }], // it follows the keyboard's transpose
+  ...Array.from({ length: 6 }, (_, k) => [T.CC_SENDERS + 2 * k, 2, 'rw', `CC ${k + 3}`, { since: 41 }]), // a CC machine's CC 3-8, a type and a CC each
 ]);
 const ARR_TABLE = table(ARR_SIZE, [
-  [A.USED, 1, 'rw'], [A.OWN_TEMPO, 1, 'rw'], [A.TEMPO, 2, 'rw'], [A.SET, 2, 'rw'], [A.MUTES, 2, 'rw'],
-  ...Array.from({ length: 48 }, (_, k) => [A.LINE + k, 1, 'rw']),
+  [A.USED, 1, 'rw', 'used'], [A.OWN_TEMPO, 1, 'rw', 'own tempo'], [A.TEMPO, 2, 'rw', 'tempo'],
+  [A.SET, 2, 'rw', 'sets', { bits: true }], [A.MUTES, 2, 'rw', 'mutes', { bits: true }],
+  ...Array.from({ length: TRACKS }, (_, t) => [A.LINE + t, 1, 'rw', `track ${t + 1} line`]),
+  ...Array.from({ length: 2 * TRACKS }, (_, k) => [A.CHAIN_LO + k, 1, 'rw', `track ${(k % TRACKS) + 1} chain`]),
 ]);
 const LINE_TABLE = table(HEAD_SIZE, [
   [L.HAS, 1, 'ro'], [L.UNSAVED, 1, 'ro'], [L.ENGINE, 1, 'ro'],
-  ...[L.LENGTH, L.START, L.OFFSET, L.STEP, L.DIRECTION, L.SHUFFLE, L.ROOT].map((o) => [o, 1, 'rw']),
-  [L.SCALE, 2, 'rw'], [L.LANES, 1, 'ro'], [L.FILLED, 1, 'ro'],
+  ...[[L.LENGTH, 'length'], [L.START, 'start'], [L.OFFSET, 'offset'], [L.STEP, 'step'], [L.DIRECTION, 'direction'], [L.SHUFFLE, 'shuffle'], [L.ROOT, 'root']].map(([o, name]) => [o, 1, 'rw', name]),
+  [L.SCALE, 2, 'rw', 'scale'], [L.LANES, 1, 'ro'], [L.FILLED, 1, 'ro'],
   ...Array.from({ length: MAX_LANES }, (_, k) => [L.IDS + k, 1, 'ro']),
 ]);
 
-// The field at addr of a space: {start, size, kind} (start in the space).
+// The field at addr of a space: {start, size, kind, since, bits, name} (start in the space; the
+// name says where: "track 3 machine", "arr 2 tempo", "T1-2 length" of a line's track).
 export function fieldAt(space, addr) {
   let base;
   let f;
+  let where = '';
   if (space === SP.PROJECT) {
     if (addr >= TRACK_AT && addr < TRACK_AT + TRACKS * TRACK_SIZE) {
       base = addr - ((addr - TRACK_AT) % TRACK_SIZE);
       f = TRACK_TABLE[addr - base];
+      where = `track ${(base - TRACK_AT) / TRACK_SIZE + 1} `;
     } else {
       base = 0;
       f = addr < TRACK_AT ? PROJ_TABLE[addr] : { start: addr, size: 1, kind: 'res' };
@@ -105,14 +125,21 @@ export function fieldAt(space, addr) {
   } else if (space === SP.ARRS) {
     base = addr - (addr % ARR_SIZE);
     f = ARR_TABLE[addr - base];
+    where = `${arrName(base / ARR_SIZE)} `;
   } else if (space === SP.LINES) {
     base = addr - (addr % LINE_SIZE);
     const o = addr - base;
     f = o < HEAD_SIZE ? LINE_TABLE[o] : { start: o, size: 1, kind: 'lane' };
-  } else return { start: addr, size: 1, kind: 'res' };
-  return { start: base + f.start, size: f.size, kind: f.kind };
+    const i = base / LINE_SIZE;
+    where = `track ${Math.floor(i / LINES) + 1} ${lineName(i % LINES)} `;
+  } else return { start: addr, size: 1, kind: 'res', since: undefined, bits: false, name: '' };
+  return { start: base + f.start, size: f.size, kind: f.kind, since: f.since, bits: !!f.bits, name: f.name ? where + f.name : '' };
 }
-export const writable = (space, addr) => fieldAt(space, addr).kind === 'rw';
+// A host may write it (to a unit of firmware fw, when given)
+export function writable(space, addr, fw = null) {
+  const f = fieldAt(space, addr);
+  return f.kind === 'rw' && fwHas(fw, f.since);
+}
 
 // Fields the firmware takes as a pair from one WRITE that aren't next to each other: an
 // arrangement's chain for a track (its first line at 24 + t, its last at 40 + t). With both
@@ -125,16 +152,31 @@ function partner(space, start) {
 }
 
 // The WRITEs that turn `dev` into `img` (a region of a space starting at `base`): only the changed
-// fields, writable ones, whole; runs of adjacent changed fields joined, at most `max` bytes a
-// message and never split inside a field. An arrangement's chain whose first and last both
-// changed goes in one message, with the bytes between them as the editor has them.
-export function seqChunks(space, img, dev, { base = 0, max = MAX_CHUNK } = {}) {
+// fields, writable ones (on firmware fw), whole; runs of adjacent changed fields joined, at most
+// `max` bytes a message and never split inside a field. An arrangement's chain whose first and
+// last both changed goes in one message, with the bytes between them as the editor has them.
+// An arrangement goes whole when its used byte changes: cleared here (1 -> 0), byte 0 alone (the
+// unit clears it, whatever else it holds); made used (0 -> 1), its 56 bytes in one WRITE (any
+// WRITE makes it used, every track set, so all of it goes). One unused here sends nothing else.
+export function seqChunks(space, img, dev, { base = 0, max = MAX_CHUNK, fw = null } = {}) {
+  const whole = [];
+  if (space === SP.ARRS && dev) {
+    img = Uint8Array.from(img); // those arrangements' fields left out below
+    for (let s = (ARR_SIZE - (base % ARR_SIZE)) % ARR_SIZE; s + ARR_USED <= img.length; s += ARR_SIZE) {
+      const now = img[s + A.USED] === 1;
+      const was = dev[s + A.USED] === 1;
+      if (now && was) continue;
+      if (now) whole.push({ off: s, addr: base + s, data: img.slice(s, s + ARR_USED) });
+      else if (was) whole.push({ off: s, addr: base + s, data: img.slice(s, s + 1) });
+      img.set(dev.subarray(s, s + ARR_USED), s);
+    }
+  }
   const fields = [];
   for (let i = 0; i < img.length;) {
     const f = fieldAt(space, base + i);
     const s = f.start - base;
     const n = Math.min(f.size, img.length - s);
-    if (f.kind === 'rw' && changedRange(img, dev, s, n)) fields.push({ s, n });
+    if (f.kind === 'rw' && fwHas(fw, f.since) && changedRange(img, dev, s, n)) fields.push({ s, n });
     i = s + n;
   }
   // linked pairs: the stretch from the first to the second becomes one run
@@ -181,7 +223,7 @@ export function seqChunks(space, img, dev, { base = 0, max = MAX_CHUNK } = {}) {
     }
     out.push({ off: s, addr: base + s, data: img.slice(s, e) });
   }
-  return out;
+  return whole.length ? [...out, ...whole].sort((a, b) => a.addr - b.addr) : out;
 }
 
 export function changedRange(img, dev, s, n) {
@@ -190,14 +232,14 @@ export function changedRange(img, dev, s, n) {
   return false;
 }
 
-// Bytes of changed writable fields (what Send would write, without linked pairs' gaps).
-export function changedBytes(space, img, dev, base = 0) {
+// Bytes of changed writable fields (without linked pairs' gaps).
+export function changedBytes(space, img, dev, base = 0, fw = null) {
   if (!dev) return 0;
   let n = 0;
   for (let i = 0; i < img.length;) {
     const f = fieldAt(space, base + i);
     const s = f.start - base;
-    if (f.kind === 'rw' && changedRange(img, dev, s, f.size)) n += f.size;
+    if (f.kind === 'rw' && fwHas(fw, f.since) && changedRange(img, dev, s, f.size)) n += f.size;
     i = s + f.size;
   }
   return n;
@@ -206,9 +248,12 @@ export function changedBytes(space, img, dev, base = 0) {
 // ---------------------------------------------------------------- names and value lists
 
 export const MACHINES = ['M303', 'TD-3', 'Generic', 'Plaits Chords', 'off', 'TX81Z', 'Proteus 2000', 'Knights Sampler', 'CC machine'];
-export const MACHINE_SHORT = ['M303', 'TD-3', 'Generic', 'Plaits', 'off', 'TX81Z', 'P2K', 'Knights', 'CC'];
+export const MACHINE_SHORT = ['M303', 'TD-3', 'Generic', 'Plaits Ch.', 'off', 'TX81Z', 'Proteus 2K', 'Knights', 'CC']; // as the unit's display (panel.c)
 export const MACHINE_ORDER = [4, 2, 0, 3, 1, 5, 6, 7, 8]; // as the MODE knob runs
 export const M = { M303: 0, TD3: 1, GENERIC: 2, PLAITS: 3, OFF: 4, TX81Z: 5, P2K: 6, KNIGHTS: 7, CC: 8 };
+const MACHINE_SINCE = { [M.CC]: 41 };
+// The machines a unit of firmware fw has, in the MODE knob's order
+export const machinesFor = (fw) => MACHINE_ORDER.filter((m) => fwHas(fw, MACHINE_SINCE[m]));
 export const OUTPUTS = ['USB', 'DIN A', 'DIN B', 'none (jacks)'];
 export const SENDERS = ['off', 'CC', 'Prog change', 'Aftertouch', 'Pitch bend'];
 export const SYNCS = ['auto', 'internal', 'external'];
@@ -239,8 +284,9 @@ export const STEP_NAMES = ['1/16', '1/32t', '1/32', '1/16t', '1/8t', '1/8', '1/4
 export const DIRECTIONS = ['forward', 'backward', 'pendulum', 'random', 'ping-pong'];
 export const WINDOWS = ['250 ms', '500 ms', '1 s', '2 s'];
 export const CV_KINDS = ['–', 'pitch', 'velocity', 'velocity gate', 'CTRL α', 'CTRL β'];
+// A CV's kinds for a track of this machine: a CC machine's CTRL α and β are its CC 1 and 2
+export const cvKinds = (machine) => (machine === M.CC ? [...CV_KINDS.slice(0, 4), 'CC 1', 'CC 2'] : CV_KINDS);
 export const GATE_KINDS = ['–', 'gate', 'trigger', 'accent', 'slide'];
-export const JACK_NAMES = ['CV 1', 'CV 2', 'CV 3', 'CV 4', 'Gate 1', 'Gate 2', 'Gate 3', 'Gate 4'];
 export const NOTE_LENS = ['1/96', '1/32t', '1/32', '1/16t', '1/16', '1/8t', '1/8', '1/4t', '1/4', '1/2t', '1/2', '1 bar t', '1 bar', '2 bars t', '2 bars', '4 bars'];
 export const CHORDS = ['no chord', 'min', 'maj', 'dim', 'aug', 'dim7', 'm7b5', 'm7', 'mMaj7', '7', '6', 'maj7', 'maj7#5',
   '+m2', '+M2', '+m3', '+M3', '+4', '+b5', '+5', '+m6', '+M6', '+m7', '+M7'];
@@ -257,9 +303,13 @@ const CTL_NAMES = {
     [1, 7, 'Volume'], [1, 10, 'Pan'], [3, 0, 'Pressure'], [4, 0, 'Pitch bend']],
   7: [[1, 16, 'Start'], [1, 17, 'Decay'], [1, 18, 'Feedback']],
 };
+// A machine's controls, [type, cc, name] each (project_controls); the first two go on CTRL α / β
+// when it's chosen, unless a sender is off or already one of them (project_set_machine)
+export const controls = (machine) => CTL_NAMES[machine] ?? [];
+export const controlIndex = (machine, type, cc) => controls(machine).findIndex(([t, n]) => t === type && (t !== 1 || n === cc));
 export function controlName(machine, type, cc) {
-  const hit = (CTL_NAMES[machine] || []).find(([t, n]) => t === type && (t !== 1 || n === cc));
-  return hit ? hit[2] : '';
+  const i = controlIndex(machine, type, cc);
+  return i < 0 ? '' : controls(machine)[i][2];
 }
 export const isM303Engine = (machine) => machine === M.M303 || machine === M.TD3;
 
@@ -271,8 +321,8 @@ export function readProject(b) {
     tempo: u16(b, P.TEMPO), shuffle: b[P.SHUFFLE], sync: b[P.SYNC], clockIn: b[P.CLOCK_IN], pcIn: b[P.PC_IN], pcOut: b[P.PC_OUT],
     pcCh: b[P.PC_CH], scale: u16(b, P.SCALE), root: b[P.ROOT], reset: b[P.RESET], change: b[P.CHANGE],
     arrLast: b[P.ARR_LAST], tempoNow: u16(b, P.TEMPO_NOW), levels: b[P.LEVELS],
-    clockOut: b[P.CLOCK_OUT] === NONE ? 0 : b[P.CLOCK_OUT], transposeCh: b[P.TRANSPOSE_CH] === NONE ? 0 : b[P.TRANSPOSE_CH],
-    transpose: b[P.TRANSPOSE] === NONE ? 0 : s8(b[P.TRANSPOSE]),
+    // 0.40 (FF before: not shown)
+    clockOut: b[P.CLOCK_OUT], transposeCh: b[P.TRANSPOSE_CH], transpose: s8(b[P.TRANSPOSE]),
     jacks: Array.from({ length: 8 }, (_, j) => readJack(b, j)),
   };
 }
@@ -321,12 +371,9 @@ export function readTrack(b, t) {
     aType: b[r + T.A_TYPE], aCc: b[r + T.A_CC], bType: b[r + T.B_TYPE], bCc: b[r + T.B_CC], muted: b[r + T.MUTED],
     chordCc: b[r + T.CHORD_CC], chordTrim: s8(b[r + T.CHORD_TRIM]), timbreCc: b[r + T.TIMBRE_CC], timbreTrim: s8(b[r + T.TIMBRE_TRIM]),
     window: b[r + T.WINDOW], playing: b[r + T.PLAYING], chain: lo === NONE || hi === NONE ? null : [lo, hi],
-    follows: b[r + T.FOLLOWS] === NONE ? 0 : b[r + T.FOLLOWS],
+    follows: b[r + T.FOLLOWS], // 0.40 (FF before: not shown)
     // a CC machine's CC 3-8 (0.41): what each sends
-    ccSenders: Array.from({ length: 6 }, (_, k) => ({
-      type: b[r + T.CC_SENDERS + 2 * k] === NONE ? 1 : b[r + T.CC_SENDERS + 2 * k],
-      cc: b[r + T.CC_SENDERS + 2 * k + 1] === NONE ? 16 + k : b[r + T.CC_SENDERS + 2 * k + 1],
-    })),
+    ccSenders: Array.from({ length: 6 }, (_, k) => ({ type: b[r + T.CC_SENDERS + 2 * k], cc: b[r + T.CC_SENDERS + 2 * k + 1] })),
   };
 }
 // [offset, min, max]; trims are signed bytes
@@ -364,6 +411,13 @@ function setChain(b, at, at2, v) {
 }
 
 // ---------------------------------------------------------------- space 5: an arrangement
+
+// Unused, as the unit reads one: 0, its chains FF (and its spare bytes FF)
+export function emptyArr(b, a) {
+  const r = arrAddr(a);
+  b.fill(0, r, r + A.CHAIN_LO);
+  b.fill(NONE, r + A.CHAIN_LO, r + ARR_SIZE);
+}
 
 export function readArr(b, a) {
   const r = arrAddr(a);

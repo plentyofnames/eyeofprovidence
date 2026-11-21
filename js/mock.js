@@ -25,7 +25,7 @@ const TRACK_FIELDS = { channel: 0, machine: 1, output: 2, aType: 3, aNum: 4, bTy
 export class MockBcr32 {
   // speed 'usb' = a few ms per message (scaled by timeScale), 'fast' = no delays.
   // seq: the sequencer (seqmock.js) a unit with 0.39 or later answers spaces 4-6 from; a fresh one
-  // if none is given.
+  // if none is given. It takes fw too: what that firmware lacks, it ignores.
   constructor(image = M.blankImage(), { fw = [0, 23], speed = 'usb', timeScale = 1, seq = null } = {}) {
     this.store = Uint8Array.from(image); // what survives a power-off
     this.ram = Uint8Array.from(image); // what READ and WRITE see
@@ -37,8 +37,11 @@ export class MockBcr32 {
     this.page = 0;
     this.touchOn = false;
     this.tracks = tracksImage(); // space 3, read-only (0.29)
-    this.seq = fw[0] > 0 || fw[1] >= 39 ? seq ?? new SeqUnit() : null; // spaces 4-6 (0.39)
-    if (this.seq) this.seq.onChange = () => this._seqChanged();
+    this.seq = fw[0] > 0 || fw[1] >= 39 ? seq ?? new SeqUnit({ fw }) : null; // spaces 4-6 (0.39)
+    if (this.seq) {
+      this.seq.fw = fw;
+      this.seq.onChange = () => this._seqChanged();
+    }
     this.seqSent = -Infinity; // when the last 37 went out
     this.seqTimer = 0;
     this.handling = false;
