@@ -13,13 +13,18 @@ export async function midiAccess() {
 export const BCR32_NAME = /bcr-?32/i;
 export const EC4_NAME = /faderfox ec4|\bec4\b/i;
 
-// Inputs and outputs paired by name, the ones matching `prefer` first.
+// The BCR32's second port: firmware 0.43's remote panel (an MD/MM plug-in) has it to itself.
+export const BCR32_PANEL_NAME = /\bzaq\b/i;
+
+// Inputs and outputs paired by name, the ones matching `prefer` first; of those, a BCR32's
+// panel port (ZAQ) last, so its CTRL port is the one picked.
 export function portPairs(acc, prefer = BCR32_NAME) {
   const ins = [...acc.inputs.values()];
   const outs = [...acc.outputs.values()];
   const live = (p) => p.state !== 'disconnected';
+  const rank = (name) => (prefer.test(name) ? (BCR32_PANEL_NAME.test(name) ? 1 : 2) : 0);
   const pairs = outs.filter(live).map((o) => ({ name: o.name, out: o, in: ins.find((i) => i.name === o.name && live(i)) || null }));
-  pairs.sort((a, b) => Number(prefer.test(b.name)) - Number(prefer.test(a.name)));
+  pairs.sort((a, b) => rank(b.name) - rank(a.name));
   return pairs.filter((p) => p.in);
 }
 

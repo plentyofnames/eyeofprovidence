@@ -18,6 +18,7 @@ import { LiveLink } from '../js/live.js';
 import * as E from '../js/ec4/model.js';
 import { Device as Ec4Device } from '../js/ec4/device.js';
 import { MockDevice as MockEc4 } from '../js/ec4/mock.js';
+import { portPairs, BCR32_NAME, EC4_NAME } from '../js/midi.js';
 import { containerFromImage } from '../js/ec4/syx.js';
 
 const tests = [];
@@ -1642,6 +1643,16 @@ test('sequencer: a Plaits Chords chord past 95 (0.42: chord + 32 x inversion ste
   eq(Q.MACHINE_SHORT[Q.M.PLAITS], 'Plaits Ch.');
   eq(Q.MACHINE_SHORT[Q.M.P2K], 'Proteus 2K');
   assert(Q.cvKinds(Q.M.CC)[4] === 'CC 1' && Q.cvKinds(Q.M.CC)[5] === 'CC 2' && Q.cvKinds(Q.M.M303)[4] === 'CTRL α', 'a CV jack on a CC track: CC 1, CC 2');
+});
+
+test('the BCR32\'s CTRL port is picked over its ZAQ port (the remote panel\'s, 0.43)', () => {
+  const port = (name) => ({ name, state: 'connected' });
+  const names = ['IAC Driver Bus 1', 'BCR-32 ZAQ', 'Faderfox EC4', 'BCR-32 CTRL'];
+  const acc = { inputs: new Map(names.map((n) => [n, port(n)])), outputs: new Map(names.map((n) => [n, port(n)])) };
+  eq(portPairs(acc, BCR32_NAME).map((p) => p.name).join(', '), 'BCR-32 CTRL, BCR-32 ZAQ, IAC Driver Bus 1, Faderfox EC4');
+  eq(portPairs(acc, EC4_NAME)[0].name, 'Faderfox EC4', 'the EC4 still first for the EC4');
+  const one = { inputs: new Map([['Behringer BCR-32', port('Behringer BCR-32')]]), outputs: new Map([['Behringer BCR-32', port('Behringer BCR-32')]]) };
+  eq(portPairs(one, BCR32_NAME)[0].name, 'Behringer BCR-32', 'a Mac that shows one port: that one');
 });
 
 // load(path) returns a file's bytes, or null (for optional local files; none needed now).

@@ -692,7 +692,7 @@ async function readEc4Port() {
     // The chosen port, else the first one named like an EC4; never just any port.
     const pair = pairs.find((p) => p.name === name) || pairs.find((p) => EC4_NAME.test(p.name));
     if (!pair) throw new Error(pairs.length ? 'Pick the EC4\'s port.' : 'No MIDI port for the EC4.');
-    if (S.conn?.kind === 'midi' && pair.name === S.conn.name) throw new Error(`${pair.name} is the BCR32's port.`);
+    if ((S.conn?.kind === 'midi' && pair.name === S.conn.name) || BCR32_NAME.test(pair.name)) throw new Error(`${pair.name} is the BCR32's port.`);
     S.prefs.ec4Port = pair.name;
     savePrefs();
     return new Ec4Device(midiTransport(pair.in, pair.out), { log: logLine });
