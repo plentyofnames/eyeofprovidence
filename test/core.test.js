@@ -1645,6 +1645,27 @@ test('sequencer: a Plaits Chords chord past 95 (0.42: chord + 32 x inversion ste
   assert(Q.cvKinds(Q.M.CC)[4] === 'CC 1' && Q.cvKinds(Q.M.CC)[5] === 'CC 2' && Q.cvKinds(Q.M.M303)[4] === 'CTRL α', 'a CV jack on a CC track: CC 1, CC 2');
 });
 
+test('fine note lengths, 5 and 7 a step, rolls of 5 and 7 steps (0.45)', () => {
+  const c = (v) => Q.laneCell(Q.LANE.NOTE_LEN, v);
+  eq(c(4).t, '1/16', 'a note value by name');
+  eq(c(13).t, '2 bars t');
+  eq(c(16 + 13).t, '1.08', '130 ticks: 1.08 16ths');
+  eq(c(16 + 7).t, '0.58');
+  eq(c(16 + 130).t, '10.8', 'from 10 16ths one decimal');
+  eq(c(16 + 752).t, '62.7');
+  eq(c(16 + 13).title, '1.08 16ths (130 ticks)');
+  eq(Q.noteLenTicks(16), 60, 'nonsense: the default, a 32nd');
+  const r = (n, l, f) => Q.retrigParts(n + 16 * l + 256 * f);
+  eq(r(5, 0, 0).notes, 5, '5 a step');
+  eq(r(7, 0, 0).notes, 7, '7 a step');
+  eq(r(2, 6, 0).steps, 5, 'l 6: a roll of 5 steps');
+  eq(r(2, 7, -3).steps, 7, 'l 7: 7 steps');
+  eq(r(2, 4, 0).steps, 6, 'the old ones where they were');
+  eq(Q.laneCell(Q.LANE.RETRIG, 7 + 16 * 7).t, '×7 7st');
+  eq(Q.laneCell(Q.LANE.STEP_LEN, 5).t, '2½', '2 1/2 steps');
+  eq(Q.laneCell(Q.LANE.STEP_LEN, 7).t, '3½', '3 1/2 steps');
+});
+
 test('the BCR32\'s CTRL port is picked over its ZAQ port (the remote panel\'s, 0.43)', () => {
   const port = (name) => ({ name, state: 'connected' });
   const names = ['IAC Driver Bus 1', 'BCR-32 ZAQ', 'Faderfox EC4', 'BCR-32 CTRL'];

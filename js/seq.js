@@ -260,13 +260,14 @@ export const SYNCS = ['auto', 'internal', 'external'];
 export const CLOCK_INS = ['USB', 'DIN'];
 // the clock out (0.40): its outputs, bit 0 USB, 1 DIN A, 2 DIN B
 export const CLOCK_OUTS = [[0, 'off'], [1, 'USB'], [2, 'DIN A'], [4, 'DIN B'], [6, 'DIN A+B'], [7, 'all']];
-// a retrig lane value (0.40): n notes a step, a roll over the l-th length, its fade f (-8 out .. +8 in)
-export const ROLL_STEPS = [1, 2, 3, 4, 6, 8];
+// a retrig lane value (0.40): n notes a step, a roll over the l-th length, its fade f (-8 out .. +8 in);
+// rolls of 5 and 7 steps after the others (0.45, seq.c seq_roll_steps)
+export const ROLL_STEPS = [1, 2, 3, 4, 6, 8, 5, 7];
 export function retrigParts(v) {
   const r = ((v % 256) + 256) % 256;
   const f = Math.max(-8, Math.min(8, (v - r) / 256));
   const n = r & 15;
-  return { notes: n >= 2 && n <= 8 ? n : 1, steps: ROLL_STEPS[Math.min(5, r >> 4)], fade: f };
+  return { notes: n >= 2 && n <= 8 ? n : 1, steps: ROLL_STEPS[Math.min(ROLL_STEPS.length - 1, r >> 4)], fade: f };
 }
 export const PC_INS = ['off', 'USB', 'DIN'];
 export const PC_OUTS = ['off', 'USB', 'DIN A', 'DIN B'];
@@ -288,6 +289,20 @@ export const CV_KINDS = ['–', 'pitch', 'velocity', 'velocity gate', 'CTRL α',
 export const cvKinds = (machine) => (machine === M.CC ? [...CV_KINDS.slice(0, 4), 'CC 1', 'CC 2'] : CV_KINDS);
 export const GATE_KINDS = ['–', 'gate', 'trigger', 'accent', 'slide'];
 export const NOTE_LENS = ['1/96', '1/32t', '1/32', '1/16t', '1/16', '1/8t', '1/8', '1/4t', '1/4', '1/2t', '1/2', '1 bar t', '1 bar', '2 bars t', '2 bars', '4 bars'];
+const NOTE_LEN_TICKS = [20, 40, 60, 80, 120, 160, 240, 320, 480, 640, 960, 1280, 1920, 2560, 3840, 7680];
+// a note length lane value (zaq.h): 0-15 a note value, 16 + n a fine length of n x 10 ticks (0.45),
+// shown in 16ths as the BCR32 does: "1.08", "17.3"
+export const noteLenTicks = (v) => (v >= 0 && v < 16 ? NOTE_LEN_TICKS[v] : v > 16 && v <= 784 ? (v - 16) * 10 : 60);
+export function noteLenLabel(v) {
+  if (v >= 0 && v < 16) return NOTE_LENS[v];
+  const t = noteLenTicks(v);
+  if (t < 1200) {
+    const c = Math.floor((t * 100 + 60) / 120);
+    return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, '0')}`;
+  }
+  const d = Math.floor((t * 10 + 60) / 120);
+  return `${Math.floor(d / 10)}.${d % 10}`;
+}
 export const CHORDS = ['no chord', 'min', 'maj', 'dim', 'aug', 'dim7', 'm7b5', 'm7', 'mMaj7', '7', '6', 'maj7', 'maj7#5',
   '+m2', '+M2', '+m3', '+M3', '+4', '+b5', '+5', '+m6', '+M6', '+m7', '+M7'];
 export const PLAITS_CHORDS = ['OCT', '5', 'sus4', 'm', 'm7', 'm9', 'm11', '69', 'M9', 'M7', 'M'];
@@ -527,7 +542,10 @@ export function laneCell(id, v, ctx = {}) {
   switch (id) {
     case LANE.MUTE: return { t: v === 0 ? '·' : v === 1 ? '●' : GATE_VALUES[v] ?? String(v), title: GATE_VALUES[v] ?? String(v), dim: v === 0 };
     case LANE.GATE: return { t: String(v), title: `${v} ticks`, dim: v === 70 };
-    case LANE.NOTE_LEN: return { t: NOTE_LENS[v] ?? String(v), title: NOTE_LENS[v] ?? String(v), dim: v === 2 };
+    case LANE.NOTE_LEN: {
+      const t = noteLenLabel(v);
+      return { t, title: v >= 0 && v < 16 ? t : `${t} 16ths (${noteLenTicks(v)} ticks)`, dim: v === 2 };
+    }
     case LANE.DELAY: return { t: v ? signed(v) : '', title: `${signed(v)} ticks (120 a 16th)`, dim: !v };
     case LANE.SKIP: return { t: v ? 'skip' : '', title: v ? 'skipped' : 'plays', dim: !v };
     case LANE.RETRIG: {
