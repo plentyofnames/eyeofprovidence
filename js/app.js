@@ -20,10 +20,11 @@ import { SeqStore } from './seqstore.js';
 import { SeqUnit } from './seqmock.js';
 import { seqView } from './seqview.js';
 import { demoSequencer } from './demo.js';
+import { installAdapter, makeBridge, adapterOn } from './eopbridge.js';
 
 const MOCK_KEY = 'eye-mock-store';
 const MOCK_SEQ_KEY = 'eye-mock-seq';
-const MOCK_FW = [0, 41];
+const MOCK_FW = [0, 46]; // the demo unit: firmware 0.46, the steps edited
 const PREFS_KEY = 'eye-prefs';
 const CLIP_KEY = 'eye-clip';
 const MIN_FW = [0, 23];
@@ -864,7 +865,7 @@ function seqCtx() {
       h('button', { class: 'primary', onclick: () => (($('#target').value = 'mock'), connect()) }, 'Demo BCR32'),
       h('button', { onclick: () => (($('#target').value = 'midi'), renderToolbar(), connect()) }, 'Connect BCR32')) };
   }
-  return { S, edit: seqEdit, render: renderAll, need, retry: retryNeed, note, ui: { numField, selectField, check } };
+  return { S, edit: seqEdit, render: renderAll, need, retry: retryNeed, note, say, ui: { numField, selectField, check } };
 }
 
 function HEXAGRAM() {
@@ -1513,12 +1514,38 @@ function init() {
     }
   });
   if (S.prefs.lastPort) $('#target').value = 'midi';
+  claudeButton();
   renderAll();
   renderLog();
   if (new URLSearchParams(location.search).has('demo')) {
     $('#target').value = 'mock';
     connect();
   }
+}
+
+// The Claude adapter (eopbridge.js): window.EoP, and on a local copy or the studio page (behind a
+// password) the Claude button that links this page to a Claude Code session's MCP server
+// (bcr32-fw/tools/eop_mcp.py). Never on the public index.html.
+function claudeButton() {
+  const EoP = installAdapter({
+    S, edit: seqEdit, render: renderAll, job, readHeads, seqOk,
+    undo: () => (S.history.canUndo ? (undoRedo(false), true) : false),
+    redo: () => (S.history.canRedo ? (undoRedo(true), true) : false),
+  });
+  if (!adapterOn()) return;
+  const b = document.createElement('button');
+  b.id = 'claude';
+  const draw = (st) => {
+    b.textContent = st === 'on' ? 'Claude ●' : st === 'wait' ? 'Claude ◌' : 'Claude';
+    b.classList.toggle('on', st === 'on');
+    b.title = st === 'on' ? 'Linked to a Claude session: it can read and edit the sequencer here (never Send). Click to unlink.'
+      : st === 'wait' ? 'Waiting for a Claude session (tools/eop_mcp.py). Click to stop.'
+        : 'Link a Claude session (bcr32-fw\'s eop MCP server): it reads and edits the sequencer here; Send stays yours';
+  };
+  const bridge = makeBridge(EoP, draw);
+  b.onclick = () => bridge.toggle();
+  draw('off');
+  $('.group.file').prepend(b);
 }
 
 // For debugging from the console.

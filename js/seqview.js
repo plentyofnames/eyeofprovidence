@@ -4,10 +4,12 @@
 //
 // ctx: {S, edit(fn, {key, label}), render(), need(t, n), retry() (a read cancelled or failed),
 //       ui: {numField, selectField, check}, note: null or the reason it can't show (firmware, offline)}
-// What the unit's firmware lacks (S.seq.fw, seq.js fwHas) isn't shown.
+// What the unit's firmware lacks (S.seq.fw, seq.js fwHas) isn't shown. From 0.46 a line's steps
+// are edited too (seqops.js): a cell picks a step of a lane, the bar above the grid sets it.
 
 import { h } from './dom.js';
 import * as Q from './seq.js';
+import * as O from './seqops.js';
 
 const range = (a, b) => Array.from({ length: b - a }, (_, k) => a + k);
 const bpm = (v) => (v / 100).toFixed(2);
@@ -211,7 +213,7 @@ function linesBox(t, tr) {
       const head = r?.head ? Q.readHead(r.img) : null;
       const inChain = tr.chain && n >= tr.chain[0] && n <= tr.chain[1];
       const cls = 'sq-cell' + (n === S.sv.line ? ' sel' : '') + (!head ? ' unknown' : head.has ? ' has' : '') + (head?.unsaved ? ' unsaved' : '')
-        + (n === tr.playing ? ' playing' : '') + (inChain ? ' chain' : '') + (r?.changed(0, Q.HEAD_SIZE) ? ' dirty' : '');
+        + (n === tr.playing ? ' playing' : '') + (inChain ? ' chain' : '') + (S.seq.lineDirty(t, n) ? ' dirty' : '');
       const what = !head ? 'not read' : head.has ? `${head.length} steps${head.unsaved ? ', unsaved' : ''}` : 'empty';
       return h('button', { class: cls, title: `${Q.lineName(n)}: ${what}${n === tr.playing ? ', playing' : ''}${inChain ? ', in the chain' : ''}`,
         onclick: () => ((S.sv.line = n), ctx.render()) }, k + 1);
@@ -251,7 +253,11 @@ function lineBox(t, n, tr) {
     srow('Root', ui.selectField('lroot', [{ value: Q.NONE, label: `project's (${Q.ROOTS[p.root] ?? '?'})` }, ...opts(Q.ROOTS)], hd.root, set('root'), off), { dirty: ch(Q.L.ROOT), enabled: !off }),
     srow('Scale', ui.selectField('lscale', scaleOpts, hd.scale, set('scale'), off), { dirty: ch(Q.L.SCALE, 2), enabled: !off }),
   ];
-  return box(title, h('div', { class: 'fields' }, rows), { cls: 'line', extra: flags ? h('span', { class: 'hint' }, ' · ' + flags) : null });
+  const make = off && has(46) && !S.seq.readOnly
+    ? h('button', { class: 'small', title: 'An empty line of this track\'s machine, to edit here; Send makes it on the BCR32',
+      onclick: () => ctx.edit(() => S.seq.makeLine(t, n, tr.machine), { label: `make ${Q.lineName(n)}` }) }, 'Make line')
+    : null;
+  return box(title, [make, h('div', { class: 'fields' }, rows)], { cls: 'line', extra: flags ? h('span', { class: 'hint' }, ' · ' + flags) : null });
 }
 
 function stepsBox(t, n, tr) {
@@ -264,26 +270,187 @@ function stepsBox(t, n, tr) {
     h('h3', { title: `The steps hold something up to ${hd.filled}` }, 'Steps', h('span', { class: 'hint' }, ` · ${Q.lineName(n)} · ${hd.length} from ${hd.start + 1}`)),
     h('div', { class: 'seg' }, [0, 1].map((pg) => h('button', { class: sv.page === pg ? 'on' : '', onclick: () => ((sv.page = pg), ctx.render()) }, pg ? '33–64' : '1–32'))));
   if (!r.lanes) return h('section', { class: 'sq-steps' }, head, paused(`${t}/${n}`) ? notRead('Steps not read.') : h('p', { class: 'hint' }, S.conn?.info ? 'Reading the steps…' : 'Steps not read.'));
-  const lanes = hd.ids.map((id, k) => ({ id, k, v: Q.readLane(r.img, k) }));
-  const shown = lanes.filter((l) => Q.laneKnown(l.id));
-  const mute = lanes.find((l) => l.id === Q.LANE.MUTE)?.v;
-  const skip = lanes.find((l) => l.id === Q.LANE.SKIP)?.v;
-  const slide = lanes.find((l) => l.id === Q.LANE.SLIDE)?.v;
+  const img = r.img;
+  const editable = has(46) && !S.seq.readOnly;
+  // the machine's lanes in the order of its keys; a line from an older firmware: what it holds of them
+  const lanes = O.machineLanes(tr.machine).map((l) => ({ ...l, k: Q.laneOf(img, l.id) })).filter((l) => l.k >= 0);
+  const val = (id, i) => Q.stepAt(img, Q.laneOf(img, id), i);
+  const muteK = Q.laneOf(img, Q.LANE.MUTE);
+  const skipK = Q.laneOf(img, Q.LANE.SKIP);
+  const slideK = Q.laneOf(img, Q.LANE.SLIDE);
   const lctx = { machine: tr.machine, engine: hd.engine };
+  const sel = selOf(t, n, lanes);
   const cols = range(sv.page * 32, sv.page * 32 + 32);
-  const colCls = (i) => [Q.inLoop(hd, i) ? '' : 'out', mute && mute[i] === 0 ? 'muted' : '', skip && skip[i] ? 'skip' : '', i === hd.start ? 'first' : '', i % 4 === 0 ? 'beat' : ''].filter(Boolean).join(' ');
-  const table = h('table', { class: 'sq-grid' },
+  const colCls = (i) => [Q.inLoop(hd, i) ? '' : 'out', muteK >= 0 && Q.stepAt(img, muteK, i) === 0 ? 'muted' : '', skipK >= 0 && Q.stepAt(img, skipK, i) ? 'skip' : '',
+    i === hd.start ? 'first' : '', i % 4 === 0 ? 'beat' : ''].filter(Boolean).join(' ');
+  const changed = (k, i) => !!r.dev && r.dev[Q.L.HAS] === 1 && Q.changedRange(img, r.dev, Q.laneAddr(k) + 2 * i, 2);
+  const table = h('table', { class: 'sq-grid' + (editable ? ' edit' : '') },
     h('thead', {}, h('tr', {}, h('th', {}, ''), cols.map((i) => h('th', { class: colCls(i) }, i + 1)))),
-    h('tbody', {}, shown.map((l) => h('tr', {},
-      h('th', { class: 'lane' }, Q.laneName(l.id, lctx)),
+    h('tbody', {}, lanes.map((l) => h('tr', {},
+      h('th', { class: 'lane' + (sel?.id === l.id ? ' on' : ''), title: `key ${l.key}` }, l.name),
       cols.map((i) => {
-        const c = Q.laneCell(l.id, l.v[i], lctx);
-        const gl = c.glide || (l.id === Q.LANE.PITCH && slide && slide[i]);
-        return h('td', { class: [colCls(i), c.dim ? 'dim' : '', gl ? 'gl' : ''].filter(Boolean).join(' '), title: `${Q.laneName(l.id, lctx)} ${i + 1}: ${c.title}` }, c.t);
+        const v = Q.stepAt(img, l.k, i);
+        const c = Q.laneCell(l.id, v, lctx);
+        const gl = c.glide || (l.id === Q.LANE.PITCH && slideK >= 0 && Q.stepAt(img, slideK, i));
+        const picked = sel && sel.id === l.id && sel.steps.includes(i);
+        return h('td', {
+          class: [colCls(i), c.dim ? 'dim' : '', gl ? 'gl' : '', picked ? 'pick' : '', changed(l.k, i) ? 'chg' : ''].filter(Boolean).join(' '),
+          title: `${l.name} ${i + 1}: ${c.title}`,
+          onclick: editable ? (ev) => pick(t, n, l.id, i, ev.shiftKey) : null,
+        }, c.t);
       })))));
-  const hidden = lanes.length - shown.length;
-  return h('section', { class: 'sq-steps' }, head, h('div', { class: 'sq-grid-wrap' }, table),
-    hidden ? h('p', { class: 'hint' }, `${hidden} lane${hidden > 1 ? 's' : ''} not shown`) : null);
+  const wrap = h('div', { class: 'sq-grid-wrap', tabindex: editable ? 0 : null, onkeydown: editable ? (ev) => gridKey(ev, t, n, tr, lanes) : null }, table);
+  const bar = editable ? editBar(t, n, tr, sel, val) : null;
+  const note = !has(46) ? h('p', { class: 'hint' }, 'Firmware 0.46 or later edits the steps here.') : null;
+  return h('section', { class: 'sq-steps' }, head, bar, wrap, note);
+}
+
+// ---- editing the steps (0.46): the selection, the bar, the keys
+
+// The selection on this line: {id, steps (0-based, in order)}; none or another line's: null
+function selOf(t, n, lanes) {
+  const x = S.sv.sel;
+  if (!x || x.t !== t || x.n !== n || !lanes.some((l) => l.id === x.id)) return null;
+  const lo = Math.min(x.a, x.b);
+  const hi = Math.max(x.a, x.b);
+  return { id: x.id, a: x.a, steps: range(lo, hi + 1) };
+}
+function pick(t, n, id, i, extend) {
+  const x = S.sv.sel;
+  S.sv.sel = extend && x && x.t === t && x.n === n && x.id === id ? { ...x, b: i } : { t, n, id, a: i, b: i };
+  ctx.render();
+  queueMicrotask(() => document.querySelector('.sq-grid-wrap')?.focus({ preventScroll: true }));
+}
+// One undo step on the line's steps; key: repeated nudges merge
+function stepEdit(t, n, label, key, fn) {
+  const r = S.seq.peek(t, n);
+  if (!r) return;
+  ctx.edit(() => fn(r.img), { key, label: `${Q.lineName(n)} ${label}` });
+}
+function setSteps(t, n, sel, v, name) {
+  stepEdit(t, n, name, null, (img) => {
+    const k = Q.laneOf(img, sel.id);
+    for (const i of sel.steps) Q.setStep(img, k, i, v);
+  });
+}
+function nudgeSteps(t, n, tr, sel, dir, name) {
+  stepEdit(t, n, name, `nudge${t}/${n}/${sel.id}`, (img) => {
+    const k = Q.laneOf(img, sel.id);
+    for (const i of sel.steps) Q.setStep(img, k, i, O.nudgeValue(sel.id, Q.stepAt(img, k, i), dir, tr.machine));
+  });
+}
+
+function gridKey(ev, t, n, tr, lanes) {
+  const x = S.sv.sel;
+  const sel = selOf(t, n, lanes);
+  if (!sel) return;
+  const lane = lanes.find((l) => l.id === sel.id);
+  const move = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[ev.key];
+  if (move) {
+    ev.preventDefault();
+    const li = Math.max(0, Math.min(lanes.length - 1, lanes.indexOf(lane) + move[0]));
+    const b = Math.max(0, Math.min(Q.STEPS - 1, x.b + move[1]));
+    S.sv.sel = ev.shiftKey && !move[0] ? { ...x, b } : { t, n, id: lanes[li].id, a: b, b };
+    S.sv.page = b >= 32 ? 1 : 0;
+    ctx.render();
+    queueMicrotask(() => document.querySelector('.sq-grid-wrap')?.focus({ preventScroll: true }));
+    return;
+  }
+  if (ev.key === '+' || ev.key === '=' || ev.key === '-') {
+    ev.preventDefault();
+    nudgeSteps(t, n, tr, sel, ev.key === '-' ? -1 : 1, lane.name);
+  } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
+    ev.preventDefault();
+    setSteps(t, n, sel, Q.laneDefault(sel.id), `${lane.name} default`);
+  }
+}
+
+// The bar: what's picked, a control for its lane (showing the first step's value), − + Default
+function editBar(t, n, tr, sel, val) {
+  if (!sel) return h('div', { class: 'sq-editbar hint' }, 'Pick a step to edit it; shift-click a range along a lane. Keys: arrows, + −, Delete.');
+  const id = sel.id;
+  const lane = O.machineLanes(tr.machine).find((l) => l.id === id);
+  const v = val(id, sel.a);
+  const set = (x) => setSteps(t, n, sel, x, lane.name);
+  const steps = sel.steps.length > 1 ? `steps ${sel.steps[0] + 1}–${sel.steps[sel.steps.length - 1] + 1}` : `step ${sel.a + 1}`;
+  const control = laneControl(id, v, set, tr.machine);
+  return h('div', { class: 'sq-editbar' },
+    h('b', {}, lane.name), h('span', { class: 'hint' }, steps),
+    control,
+    h('button', { class: 'small', title: 'A notch down (−)', onclick: () => nudgeSteps(t, n, tr, sel, -1, lane.name) }, '−'),
+    h('button', { class: 'small', title: 'A notch up (+)', onclick: () => nudgeSteps(t, n, tr, sel, 1, lane.name) }, '+'),
+    id === Q.LANE.PITCH && tr.machine !== Q.M.KNIGHTS ? h('button', { class: 'small', title: 'An octave down', onclick: () => set(Math.max(0, v - 12)) }, '−oct') : null,
+    id === Q.LANE.PITCH && tr.machine !== Q.M.KNIGHTS ? h('button', { class: 'small', title: 'An octave up', onclick: () => set(Math.min(127, v + 12)) }, '+oct') : null,
+    h('button', { class: 'small', title: 'The lane\'s default (Delete)', onclick: () => set(Q.laneDefault(id)) }, 'Default'));
+}
+
+// A control for a lane's value: a list, a number, a toggle; set(value) on change
+function laneControl(id, v, set, machine) {
+  const L = Q.LANE;
+  const key = `sv${id}`;
+  const list = (labels, value, to = (k) => k) => ui.selectField(key, labels.map((label, k) => ({ value: to(k), label })), value, set);
+  const tryParse = (x) => {
+    try {
+      set(O.parseValue(id, x, machine));
+    } catch (e) {
+      ctx.say?.(e.message, 'error');
+    }
+  };
+  switch (id) {
+    case L.MUTE: return list(Q.GATE_VALUES, v);
+    case L.PITCH:
+      if (machine === Q.M.KNIGHTS) return ui.selectField(key, range(42, 85).map((p) => ({ value: p, label: p - 60 > 0 ? `+${p - 60}` : String(p - 60) })), v, set);
+      return h('span', { class: 'pair' }, ui.numField(key, v, 0, 127, set), ui.selectField(key + 'n', range(0, 128).map((p) => ({ value: p, label: O.formatValue(L.PITCH, p, machine) })), v, set));
+    case L.VELO: return ui.numField(key, v, 0, 127, set);
+    case L.GATE: return h('span', { class: 'pair' }, ui.numField(key, v, 1, 119, set), h('span', { class: 'hint' }, 'ticks'));
+    case L.DELAY: return h('span', { class: 'pair' }, ui.numField(key, v, -60, 60, set), h('span', { class: 'hint' }, 'ticks'));
+    case L.ACCENT: case L.SLIDE: case L.SKIP: return ui.check(key, v, true, '', (x) => set(x ? 1 : 0));
+    case L.NOTE_LEN: {
+      const named = v >= 0 && v < 16;
+      const opts2 = Q.NOTE_LENS.map((label, k) => ({ value: k, label }));
+      if (!named) opts2.unshift({ value: v, label: Q.noteLenLabel(v) });
+      return h('span', { class: 'pair' }, ui.selectField(key, opts2, v, set),
+        h('input', { type: 'number', class: 'num', min: 0.08, max: 64, step: 0.01, value: (Q.noteLenTicks(v) / 120).toFixed(2), title: 'In 16ths: any length between',
+          dataset: { key: key + 'f' }, onchange: (ev) => tryParse(Number(ev.target.value)) }), h('span', { class: 'hint' }, '16ths'));
+    }
+    case L.CHORD: {
+      if (machine === Q.M.PLAITS) {
+        const chord = (v % 32) % Q.PLAITS_CHORDS.length;
+        const step = Math.min(Math.floor(v / 32), 19);
+        return h('span', { class: 'pair' }, list(Q.PLAITS_CHORDS, chord, (k) => k + 32 * step),
+          ui.selectField(key + 'i', range(0, 20).map((k) => ({ value: chord + 32 * k, label: k ? Q.plaitsLabel(chord + 32 * k).replace(/^\S+\s*/, '') : 'root' })), v, set));
+      }
+      const type = (v % 32) % Q.CHORDS.length;
+      const oct = Math.floor(v / 32);
+      return h('span', { class: 'pair' }, list(Q.CHORDS, type, (k) => k + 32 * oct),
+        ui.selectField(key + 'o', [{ value: type, label: '–' }, { value: type + 32, label: '−8va' }, { value: type + 64, label: '+8va' }], v, set));
+    }
+    case L.STEP_LEN: return ui.selectField(key, range(1, 9).map((hs) => ({ value: hs === 2 ? 0 : hs, label: `${hs / 2} step${hs === 2 ? '' : 's'}` })), v, set);
+    case L.RETRIG: {
+      const r = Q.retrigParts(v);
+      const put = (o) => tryParse({ notes: r.notes, roll: r.steps, fade: r.fade, ...o });
+      return h('span', { class: 'pair' },
+        ui.selectField(key + 'n', range(1, 9).map((k) => ({ value: k, label: `×${k}` })), r.notes, (x) => put({ notes: x })),
+        ui.selectField(key + 'r', range(1, 9).map((k) => ({ value: k, label: `${k} step${k > 1 ? 's' : ''}` })), r.steps, (x) => put({ roll: x })),
+        ui.selectField(key + 'f', range(-8, 9).map((k) => ({ value: k, label: k ? (k > 0 ? `in ${k}` : `out ${-k}`) : 'no fade' })), r.fade, (x) => put({ fade: x })));
+    }
+    case L.REC: {
+      const r = Q.recParts(v);
+      return h('span', { class: 'pair' },
+        ui.selectField(key, [{ value: -1, label: 'off' }, ...Q.NOTE_LENS.map((label, k) => ({ value: k, label }))], r.len,
+          (x) => set(x < 0 ? 0 : x + 1 + 32 * r.delay)),
+        ui.numField(key + 'd', r.delay, -60, 60, (d) => r.len >= 0 && set(r.len + 1 + 32 * d), r.len < 0), h('span', { class: 'hint' }, 'delay'));
+    }
+    default: {
+      // CTRL α, β and a CC machine's CCs: off, 0-127, gliding to the next step's
+      const off = (v & 0xFF) >= 128;
+      const glide = v >= 256;
+      return h('span', { class: 'pair' },
+        ui.numField(key, off ? 0 : v & 0xFF, 0, 127, (x) => set(x + (glide ? 256 : 0)), off),
+        ui.check(key + 'o', off, true, 'off', (x) => set(x ? 128 : 64)),
+        ui.check(key + 'g', glide, !off, 'glide', (x) => set((v & 0xFF) + (x ? 256 : 0))));
+    }
+  }
 }
 
 // ---------------------------------------------------------------- arrangements

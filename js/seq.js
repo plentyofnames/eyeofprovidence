@@ -30,6 +30,7 @@ export const LINE_SIZE = 0x800;
 export const HEAD_SIZE = 0x40; // a line's head: settings and lane ids
 export const LANES_AT = 0x40;
 export const LANE_SIZE = 2 * STEPS;
+export const LANES_END = LANES_AT + MAX_LANES * LANE_SIZE; // 0x7C0: FF after
 export const SIZE = { 4: PROJ_SIZE, 5: ARRS_SIZE, 6: TRACKS * LINES * LINE_SIZE };
 export const NONE = 0xFF;
 
@@ -101,7 +102,7 @@ const ARR_TABLE = table(ARR_SIZE, [
   ...Array.from({ length: 2 * TRACKS }, (_, k) => [A.CHAIN_LO + k, 1, 'rw', `track ${(k % TRACKS) + 1} chain`]),
 ]);
 const LINE_TABLE = table(HEAD_SIZE, [
-  [L.HAS, 1, 'ro'], [L.UNSAVED, 1, 'ro'], [L.ENGINE, 1, 'ro'],
+  [L.HAS, 1, 'rw', 'line made', { since: 46 }], [L.UNSAVED, 1, 'ro'], [L.ENGINE, 1, 'ro'], // 0.46: 1 makes an empty line
   ...[[L.LENGTH, 'length'], [L.START, 'start'], [L.OFFSET, 'offset'], [L.STEP, 'step'], [L.DIRECTION, 'direction'], [L.SHUFFLE, 'shuffle'], [L.ROOT, 'root']].map(([o, name]) => [o, 1, 'rw', name]),
   [L.SCALE, 2, 'rw', 'scale'], [L.LANES, 1, 'ro'], [L.FILLED, 1, 'ro'],
   ...Array.from({ length: MAX_LANES }, (_, k) => [L.IDS + k, 1, 'ro']),
@@ -129,7 +130,10 @@ export function fieldAt(space, addr) {
   } else if (space === SP.LINES) {
     base = addr - (addr % LINE_SIZE);
     const o = addr - base;
-    f = o < HEAD_SIZE ? LINE_TABLE[o] : { start: o, size: 1, kind: 'lane' };
+    // 0.46: a step is a field of two bytes (a WRITE takes it whole); the lanes in their fixed order
+    f = o < HEAD_SIZE ? LINE_TABLE[o]
+      : o < LANES_END ? { start: o - ((o - LANES_AT) % 2), size: 2, kind: 'rw', since: 46, name: 'steps' }
+      : { start: o, size: 1, kind: 'res' };
     const i = base / LINE_SIZE;
     where = `track ${Math.floor(i / LINES) + 1} ${lineName(i % LINES)} `;
   } else return { start: addr, size: 1, kind: 'res', since: undefined, bits: false, name: '' };
@@ -497,11 +501,52 @@ export function setLine(b, name, v) {
 export function readLane(b, k) {
   return Int16Array.from({ length: STEPS }, (_, i) => s16(u16(b, laneAddr(k) + 2 * i)));
 }
+// the lane whose id is `id`: its place k in the line, or -1
+export function laneOf(b, id) {
+  const n = Math.min(b[L.LANES], MAX_LANES);
+  for (let k = 0; k < n; k++) if (b[L.IDS + k] === id) return k;
+  return -1;
+}
+export const stepAt = (b, k, i) => s16(u16(b, laneAddr(k) + 2 * i));
+export function setStep(b, k, i, v) {
+  put16(b, laneAddr(k) + 2 * i, v & 0xFFFF);
+}
+
+// ---------------------------------------------------------------- 0.46: the lanes in a fixed order, a line made
+
+// Space 6 reads a line's lanes in a fixed order for its kind (firmware 0.46, seqspace.c), each
+// whether the line holds it or not (then at its default): a note line's 15, a CC line's 12.
+export const NOTE_VIEW = [1, 16, 18, 19, 2, 21, 22, 4, 5, 9, 8, 17, 3, 20, 23];
+export const CC_VIEW = [1, 4, 5, 9, 21, 22, 24, 25, 26, 27, 28, 29];
+export const ENGINE = { M303: 0, ZAQ: 1, CC: 2 };
+export const engineOf = (machine) => (machine === M.CC ? ENGINE.CC : machine === M.M303 || machine === M.TD3 ? ENGINE.M303 : ENGINE.ZAQ);
+// Each lane's range and resting value (lanes.c s_lanes): [min, max, default]
+export const LANE_DESC = {
+  1: [0, 23, 0], 2: [1, 119, 70], 3: [0, 784, 2], 4: [-127, 127, 0], 5: [0, 1, 0], 8: [-2048, 2168, 0], 9: [0, 8, 0],
+  16: [0, 127, 60], 17: [0, 127, 100], 18: [0, 1, 0], 19: [0, 1, 0], 20: [0, 639, 0], 21: [0, 383, 128], 22: [0, 383, 128],
+  23: [-1920, 1936, 0], 24: [0, 383, 128], 25: [0, 383, 128], 26: [0, 383, 128], 27: [0, 383, 128], 28: [0, 383, 128], 29: [0, 383, 128],
+};
+export const laneDefault = (id) => LANE_DESC[id]?.[2] ?? 0;
+// A value the firmware takes for this lane (seqspace.c lane_value_ok)
+export function laneValueOk(id, v) {
+  const d = LANE_DESC[id];
+  if (!d || !Number.isInteger(v) || v < d[0] || v > d[1]) return false;
+  if ((id === 21 || id === 22 || (id >= 24 && id <= 29)) && (v & 0xFF) > 128) return false;
+  if (id === LANE.NOTE_LEN && v === 16) return false;
+  return true;
+}
+// An empty slot made a line, as firmware 0.46 makes one (byte 0 = 1): empty steps, the lanes of
+// the track's machine at their defaults, 16 steps, unsaved
+export function newLine(machine) {
+  const engine = engineOf(machine);
+  const view = engine === ENGINE.CC ? CC_VIEW : NOTE_VIEW;
+  return makeLine({ engine, unsaved: 1, filled: 0 }, view.map((id) => [id, []]));
+}
 export const inLoop = (h, i) => (i - h.start + STEPS) % STEPS < h.length;
 
 // ---------------------------------------------------------------- lanes, decoded for the grid
 
-export const LANE = { MUTE: 1, GATE: 2, NOTE_LEN: 3, DELAY: 4, SKIP: 5, RETRIG: 8, STEP_LEN: 9, PITCH: 16, VELO: 17, ACCENT: 18, SLIDE: 19, CHORD: 20, CTRL_A: 21, CTRL_B: 22, REC: 23, CC3: 24, CC8: 29 };
+export const LANE = { MUTE: 1, GATE: 2, NOTE_LEN: 3, DELAY: 4, SKIP: 5, RETRIG: 8, STEP_LEN: 9, PITCH: 16, VELO: 17, ACCENT: 18, SLIDE: 19, CHORD: 20, CTRL_A: 21, CTRL_B: 22, REC: 23, CC3: 24, CC4: 25, CC5: 26, CC6: 27, CC7: 28, CC8: 29 };
 const LANE_NAMES = { 1: 'MUTE', 2: 'LENGTH', 3: 'LENGTH', 4: 'DELAY', 5: 'SKIP', 8: 'RETRIG', 9: 'STEP LEN', 16: 'PITCH', 17: 'VELO', 18: 'ACCENT', 19: 'SLIDE', 20: 'CHORD', 21: 'CTRL α', 22: 'CTRL β', 23: 'REC',
   24: 'CC 3', 25: 'CC 4', 26: 'CC 5', 27: 'CC 6', 28: 'CC 7', 29: 'CC 8' };
 export const laneKnown = (id) => id in LANE_NAMES;
@@ -597,7 +642,7 @@ export function emptyLine(unsaved = 0) {
   return b;
 }
 // Each lane's resting value (lanes.c): what a step holds that was never set.
-export const LANE_DEFAULT = { 1: 0, 2: 70, 3: 2, 16: 60, 17: 100, 21: 128, 22: 128 };
+export const LANE_DEFAULT = { 1: 0, 2: 70, 3: 2, 16: 60, 17: 100, 21: 128, 22: 128, 24: 128, 25: 128, 26: 128, 27: 128, 28: 128, 29: 128 };
 // A line holding lanes: settings {engine, length, start, offset, step, direction, shuffle, root,
 // scale, unsaved, filled}, lanes [[id, values]] (up to 64 values each; missing steps at the lane's default).
 export function makeLine(set, lanes) {

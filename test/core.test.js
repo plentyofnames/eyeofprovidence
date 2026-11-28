@@ -10,6 +10,7 @@ import { MockBcr32 } from '../js/mock.js';
 import { History } from '../js/history.js';
 import { demoImage, fakeNightShiftEc4, demoSequencer } from '../js/demo.js';
 import * as Q from '../js/seq.js';
+import * as O from '../js/seqops.js';
 import { SeqStore, Region } from '../js/seqstore.js';
 import { SeqUnit, freshProject, freshArrs } from '../js/seqmock.js';
 import * as I from '../js/import.js';
@@ -1122,9 +1123,11 @@ test('sequencer: the fields byte by byte (writable, read-only, two bytes)', () =
   assert(f(5, 64 * 9 + 3).start === 64 * 9 + 2 && f(5, 64 * 9 + 7).start === 64 * 9 + 6, 'tempo, set, mutes: 2 bytes');
   assert(Q.writable(5, 64 * 9 + 55) && !Q.writable(5, 64 * 9 + 56), 'arrangement bytes 56-63: FF');
   const l = Q.lineAddr(2, 9);
-  assert(!Q.writable(6, l) && !Q.writable(6, l + 2) && Q.writable(6, l + 3) && Q.writable(6, l + 11) && !Q.writable(6, l + 12) && !Q.writable(6, l + 0x10), 'a line: bytes 3-11');
+  const v45 = [0, 45];
+  assert(!Q.writable(6, l, v45) && !Q.writable(6, l + 2) && Q.writable(6, l + 3) && Q.writable(6, l + 11) && !Q.writable(6, l + 12) && !Q.writable(6, l + 0x10), 'a line: bytes 3-11');
   assert(f(6, l + 11).start === l + 10 && f(6, l + 11).size === 2, 'a line\'s scale: 2 bytes');
-  eq(f(6, l + 0x40).kind, 'lane', 'the lanes');
+  assert(Q.writable(6, l, [0, 46]) && !Q.writable(6, l + 0x40, v45) && Q.writable(6, l + 0x41, [0, 46]), '0.46: byte 0 (a line made) and the steps');
+  assert(f(6, l + 0x41).start === l + 0x40 && f(6, l + 0x41).size === 2 && f(6, l + 0x7C0).kind === 'res', 'a step: 2 bytes; past the 15 lanes reserved');
 });
 
 test('sequencer: Send writes only the changed fields, two-byte fields whole and never split', () => {
@@ -1176,9 +1179,12 @@ test('sequencer: Send writes only the changed fields, two-byte fields whole and 
   Q.setLine(l, 'direction', 3);
   l[0x40] ^= 1; // a lane: never written
   l[Q.L.UNSAVED] = 1; // read-only
-  ch = Q.seqChunks(6, l, l0, { base });
+  ch = Q.seqChunks(6, l, l0, { base, fw: [0, 45] });
   checkAligned(6, ch, base);
-  eq(JSON.stringify(ch.map((c) => [c.addr - base, c.data.length])), JSON.stringify([[7, 1], [10, 2]]), 'space 6 chunks');
+  eq(JSON.stringify(ch.map((c) => [c.addr - base, c.data.length])), JSON.stringify([[7, 1], [10, 2]]), 'space 6 chunks before 0.46: no steps');
+  ch = Q.seqChunks(6, l, l0, { base, fw: [0, 46] });
+  checkAligned(6, ch, base);
+  eq(JSON.stringify(ch.map((c) => [c.addr - base, c.data.length])), JSON.stringify([[7, 1], [10, 2], [64, 2]]), '0.46: the step too, both its bytes');
   eqBytes(ch[1].data, [0x01, 0x08], 'the scale whole, little-endian');
 });
 
@@ -1664,6 +1670,94 @@ test('fine note lengths, 5 and 7 a step, rolls of 5 and 7 steps (0.45)', () => {
   eq(Q.laneCell(Q.LANE.RETRIG, 7 + 16 * 7).t, '×7 7st');
   eq(Q.laneCell(Q.LANE.STEP_LEN, 5).t, '2½', '2 1/2 steps');
   eq(Q.laneCell(Q.LANE.STEP_LEN, 7).t, '3½', '3 1/2 steps');
+});
+
+test("0.46: a line's steps by name (seqops): lanes, words, ops, describe", () => {
+  eq(O.machineLanes(Q.M.TD3).map((l) => l.name).join(' '), 'PITCH ACCENT MUTE DELAY GATE SLIDE CTRL α CTRL β SKIP STEP LEN RETRIG', 'an M303 or TD-3');
+  eq(O.machineLanes(Q.M.KNIGHTS).map((l) => l.name).join(' '), 'PITCH VELO MUTE DELAY LENGTH CTRL α CTRL β REC SKIP STEP LEN RETRIG', 'a Knights Sampler: REC, no glide or chord');
+  eq(O.machineLanes(Q.M.CC).length, 12, 'a CC machine: its 12');
+  eq(O.laneByName(Q.M.GENERIC, 'ctrl α').id, Q.LANE.CTRL_A, 'CTRL α by name, the Greek letter upper-cased too');
+  eq(O.laneByName(Q.M.M303, 'vel').id, Q.LANE.ACCENT, 'VEL on an M303 is its accent');
+  eq(O.laneByName(Q.M.CC, 'CC 3').id, 24);
+  eq(JSON.stringify(O.parseSteps('1-16/4')), '[0,4,8,12]');
+  eq(JSON.stringify(O.parseSteps('loop', { start: 62, length: 4 })), '[62,63,0,1]', 'the loop wraps from its start');
+  const v = (id, x, m = Q.M.GENERIC) => O.parseValue(id, x, m);
+  eq(v(Q.LANE.PITCH, 'C3'), 60);
+  eq(v(Q.LANE.PITCH, 'Bb2'), 58, 'Bb2 as A#2 (60 = C3)');
+  eq(v(Q.LANE.MUTE, '!fill'), Q.GATE_VALUES.indexOf('not FILL'));
+  eq(v(Q.LANE.MUTE, 12), 12, 'a number: the raw value (75%)');
+  eq(v(Q.LANE.NOTE_LEN, '1/16'), 4);
+  eq(v(Q.LANE.NOTE_LEN, 1.5), 16 + 18, 'a dotted 16th: 180 ticks');
+  eq(v(Q.LANE.NOTE_LEN, '120t'), 4, 'ticks that are a note value: its code');
+  eq(v(Q.LANE.CHORD, 'maj7 +8va'), 11 + 64);
+  eq(v(Q.LANE.CHORD, 'M7 inv2', Q.M.PLAITS), 9 + 64, 'Plaits: M7 is not m7');
+  eq(v(Q.LANE.CTRL_A, '64 glide'), 64 + 256);
+  eq(v(Q.LANE.CTRL_A, 'off'), 128);
+  eq(v(Q.LANE.STEP_LEN, 2.5), 5);
+  eq(v(Q.LANE.STEP_LEN, 1), 0, 'a whole step: the default');
+  eq(v(Q.LANE.RETRIG, { notes: 5, roll: 7, fade: -3 }), 5 + 16 * 7 - 768);
+  eq(v(Q.LANE.REC, { length: '1/16', delay: -3 }, Q.M.KNIGHTS), 5 - 96);
+  eq(v(Q.LANE.PITCH, '+7', Q.M.KNIGHTS), 67);
+  for (const [id, x, m] of [[Q.LANE.DELAY, 61], [Q.LANE.PITCH, '+30', Q.M.KNIGHTS], [Q.LANE.VELO, 128], [Q.LANE.MUTE, '5:4'], [Q.LANE.NOTE_LEN, { raw: 16 }]]) {
+    let threw = false;
+    try { v(id, x, m); } catch { threw = true; }
+    assert(threw, `refused: ${Q.laneName(id)} ${JSON.stringify(x)}`);
+  }
+  // round trips: what describe shows, apply takes back
+  for (const [id, raw, m] of [[16, 63], [17, 90], [1, 12], [3, 33], [3, 6], [20, 75], [21, 300], [9, 5], [8, 3 + 32], [8, 2 + 16 * 4 - 512], [23, 7, Q.M.KNIGHTS], [20, 70, Q.M.PLAITS]]) {
+    eq(v(id, O.formatValue(id, raw, m ?? Q.M.GENERIC), m ?? Q.M.GENERIC), raw, `${Q.laneName(id)} ${raw} round trip`);
+  }
+  // the ops on a line made here
+  const b = Q.newLine(Q.M.GENERIC);
+  const ctx = { machine: Q.M.GENERIC };
+  eq(O.applyOp(b, { op: 'set', lane: 'MUTE', steps: '1-16/4', value: 'plays' }, ctx), 4);
+  eq(O.applyOp(b, { op: 'transpose', by: 12, steps: '1-2' }, ctx), 2);
+  eq(O.applyOp(b, { op: 'shift', by: 1, lanes: ['MUTE'] }, ctx), 8, '4 trigs a step later: 8 steps change');
+  eq(O.applyOp(b, { op: 'line', length: 8, shuffle: '58 %' }, ctx) > 0, true);
+  const d = O.describeLine(b, Q.M.GENERIC);
+  eq(d.length, 8);
+  eq(d.shuffle, '58 %');
+  eq(d.steps.filter((x) => x.MUTE === 'plays').map((x) => x.step).join(','), '2,6', 'the loop of 8: trigs on 2 and 6');
+  let threw = false;
+  try { O.applyOp(Q.emptyLine(), { op: 'set', lane: 'MUTE', value: 'plays' }, ctx); } catch { threw = true; }
+  assert(threw, 'an empty line: make it first');
+  eq(O.nudgeValue(Q.LANE.NOTE_LEN, 16 + 13, 1, Q.M.GENERIC), 5, 'a fine length nudged up: the next note value (1/8t)');
+  eq(O.nudgeValue(Q.LANE.CTRL_A, 0, -1, Q.M.GENERIC), 128, 'below 0: off');
+});
+
+test('0.46: a line made here, sent: made on the unit first, then only its edits; the steps stay put', async () => {
+  const fw = [0, 46];
+  const mock = new MockBcr32(demoImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
+  const dev = connect(mock);
+  const info = await dev.identify();
+  const st = new SeqStore();
+  st.connected([info.fwMajor, info.fwMinor]);
+  await st.readAll(dev);
+  await st.readLine(dev, 1, 6, true);
+  eq(Q.readHead(st.peek(1, 6).img).has, false, 'T1-7 of track 2 empty');
+  const r = st.makeLine(1, 6, Q.M.GENERIC);
+  await st.readLine(dev, 1, 6, true);
+  eq(Q.readHead(r.img).lanes, 15, 'read again before Send: the line made here stays');
+  O.applyOp(r.img, { op: 'set', lane: 'MUTE', steps: '1-16/2', value: 'plays' }, { machine: Q.M.GENERIC });
+  O.applyOp(r.img, { op: 'set', lane: 'VELO', steps: 3, value: 77 }, { machine: Q.M.GENERIC });
+  const writes = [];
+  const w0 = dev.write.bind(dev);
+  dev.write = (addr, data, space) => (writes.push([addr - Q.lineAddr(1, 6), data.length]), w0(addr, data, space));
+  const res = await st.send(dev);
+  eq(res.sent, '1 line');
+  eq(JSON.stringify(writes[0]), '[0,1]', 'first byte 0: made');
+  assert(writes.slice(1).every(([a, n]) => a >= Q.LANES_AT && n <= 32), `then only the edited steps (${JSON.stringify(writes.slice(1))})`);
+  eq(st.chunks().length, 0, 'nothing left to send');
+  const u = mock.seq.lineBytes(Q.lineIndex(1, 6));
+  eq(Q.stepAt(u, Q.laneOf(u, Q.LANE.VELO), 2), 77, 'the unit holds the velocity');
+  eq(Q.stepAt(u, Q.laneOf(u, Q.LANE.MUTE), 14), 1, 'and step 15 plays');
+  // an edit of a line that holds something: its steps, not its head
+  const a = st.peek(1, 6);
+  O.applyOp(a.img, { op: 'set', lane: 'PITCH', steps: 1, value: 'G2' }, { machine: Q.M.GENERIC });
+  eq(JSON.stringify(st.chunks().map((c) => [c.addr - Q.lineAddr(1, 6), c.data.length])), JSON.stringify([[Q.laneAddr(Q.laneOf(a.img, Q.LANE.PITCH)), 2]]), 'one step: 2 bytes');
+  // a unit before 0.46: no steps sent
+  st.fw = [0, 45];
+  eq(st.chunks().length, 0, 'on 0.45 the step edit isn\'t sent');
 });
 
 test('the BCR32\'s CTRL port is picked over its ZAQ port (the remote panel\'s, 0.43)', () => {

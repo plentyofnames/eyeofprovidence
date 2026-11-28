@@ -7,7 +7,7 @@
 import * as Q from './seq.js';
 
 export const KEY = { PROJ: 0x10000, ARRS: 0x20000, LINE: 0x100000 };
-const LINE_KEY_SIZE = 16; // a line's bytes an edit can touch: its settings, in the head's first 16
+const LINE_KEY_SIZE = Q.LINE_SIZE; // a line's bytes an edit can touch: its settings, and its steps from 0.46
 const OWN_ECHO_MS = 2000; // a 37 this soon after the editor's own Send is its echo (at most one a second)
 
 export class Region {
@@ -32,6 +32,12 @@ export class Region {
   // have isn't kept. Returns how many bytes differ from the unit's now.
   fromDevice(off, data) {
     if (!this.dev) this.dev = Uint8Array.from(this.img);
+    if (this.made && this.img[Q.L.HAS] === 1 && this.dev[Q.L.HAS] !== 1 && !(off === 0 && data[0] === 1)) {
+      // a line made here, still empty on the unit (0.46): what the unit holds noted, the line kept
+      this.dev.set(data, off);
+      this.conn ??= Uint8Array.from(this.dev);
+      return data.length;
+    }
     const end = off + data.length;
     const keep = new Uint8Array(data.length); // the bits kept, a byte at a time
     for (let i = off; i < end;) {
@@ -60,7 +66,8 @@ export class Region {
   }
 
   chunks() {
-    return this.dev ? Q.seqChunks(this.space, this.img.subarray(0, this.span), this.dev.subarray(0, this.span), { base: this.base, fw: this.ctx.fw }) : [];
+    if (!this.dev || !Q.changedRange(this.img, this.dev, 0, this.span)) return [];
+    return Q.seqChunks(this.space, this.img.subarray(0, this.span), this.dev.subarray(0, this.span), { base: this.base, fw: this.ctx.fw });
   }
   // What Send would write here, in bytes
   dirtyBytes() {
@@ -120,7 +127,7 @@ export class SeqStore {
     const i = Q.lineIndex(t, n);
     let r = this.lines.get(i);
     if (!r) {
-      r = new Region(Q.SP.LINES, Q.LINE_SIZE, Q.LINE_SIZE * i, Q.HEAD_SIZE, this.ctx);
+      r = new Region(Q.SP.LINES, Q.LINE_SIZE, Q.LINE_SIZE * i, Q.LINE_SIZE, this.ctx);
       Object.assign(r, { index: i, t, n, head: false, lanes: false, stale: false, lanesStale: false });
       this.lines.set(i, r);
     }
@@ -140,9 +147,10 @@ export class SeqStore {
     for (const r of this.lines.values()) r.stale = r.lanesStale = true;
   }
 
+  // A line's head, and its steps once they're read (an edit can touch them from 0.46)
   regions() {
     const out = [[KEY.PROJ, this.proj.img], [KEY.ARRS, this.arrs.img]];
-    for (const r of this.lines.values()) out.push([KEY.LINE + LINE_KEY_SIZE * r.index, r.img.subarray(0, LINE_KEY_SIZE)]);
+    for (const r of this.lines.values()) out.push([KEY.LINE + LINE_KEY_SIZE * r.index, r.img.subarray(0, r.lanes || r.made ? Q.LINE_SIZE : Q.HEAD_SIZE)]);
     return out;
   }
   // Where a history key points: {space, off} and for a line {t, n}
@@ -196,8 +204,11 @@ export class SeqStore {
 
   trackDirty(t) {
     if (this.proj.changed(Q.trackAddr(t), Q.TRACK_SIZE)) return true;
-    for (const r of this.lines.values()) if (r.t === t && r.changed(0, Q.HEAD_SIZE)) return true;
+    for (const r of this.lines.values()) if (r.t === t && r.chunks().length) return true;
     return false;
+  }
+  lineDirty(t, n) {
+    return !!this.peek(t, n)?.chunks().length;
   }
   projectDirty() {
     for (let off = 0; off < Q.TRACK_AT; off++) if (Q.writable(Q.SP.PROJECT, off) && this.proj.changed(off)) return true;
@@ -212,9 +223,13 @@ export class SeqStore {
   }
 
   // What can't be sent goes: the edits of a line the unit holds empty (its settings refuse a
-  // WRITE), and of an arrangement unused both there and here (a WRITE would make it used).
+  // WRITE) unless it's made here (0.46), and of an arrangement unused both there and here (a
+  // WRITE would make it used).
   tidy() {
-    for (const r of this.lines.values()) if (r.dev && r.dev[Q.L.HAS] !== 1 && r.changed(0, r.span)) r.revert();
+    const canMake = Q.fwHas(this.fw, 46);
+    for (const r of this.lines.values()) {
+      if (r.dev && r.dev[Q.L.HAS] !== 1 && r.changed(0, r.span) && !(canMake && r.img[Q.L.HAS] === 1)) r.revert();
+    }
     const a = this.arrs;
     if (!a.dev) return;
     for (let k = 0; k < Q.ARRS; k++) {
@@ -233,6 +248,15 @@ export class SeqStore {
     Q.setArr(img, a, 'used', 1);
     Q.setArr(img, a, 'set', 0xFFFF);
     Q.setArr(img, a, 'tempo', Q.readProject(this.proj.img).tempo);
+  }
+  // An empty line made a line of the track's machine (0.46): its steps at their defaults, to edit;
+  // Send makes it on the unit first (byte 0), then writes what was edited.
+  makeLine(t, n, machine) {
+    const r = this.line(t, n);
+    r.img.set(Q.newLine(machine));
+    r.made = true;
+    r.head = true;
+    return r;
   }
   // Cleared: unused, as the unit reads one, so the undo step holds all of it. Send writes byte 0
   // (the unit deletes it, its saved version too); undone after that, Send writes it whole again.
@@ -349,8 +373,12 @@ export class SeqStore {
     const refused = [];
     const dropped = new Set(); // the lines refused
     let err = null;
-    for (const c of this.chunks()) {
+    const queue = this.chunks();
+    while (queue.length) {
+      const c = queue.shift();
       if (dropped.has(c.region)) continue;
+      // an empty line made here: this WRITE makes it on the unit (0.46)
+      const making = c.space === Q.SP.LINES && c.off === 0 && c.data[0] === 1 && c.region.dev?.[Q.L.HAS] !== 1;
       const why = stop();
       if (why) {
         err = Object.assign(new Error(why), { stopped: true });
@@ -377,6 +405,19 @@ export class SeqStore {
       c.region.written(c.off, c.data);
       done.push(c);
       step();
+      const r = c.region;
+      if (making) {
+        // made on the unit: read it as made, then send only what was edited in it
+        try {
+          await this.readLine(dev, r.t, r.n, true);
+          r.made = false;
+        } catch (e) {
+          err = e;
+          break;
+        }
+        for (let k = queue.length - 1; k >= 0; k--) if (queue[k].region === r) queue.splice(k, 1);
+        queue.unshift(...r.chunks().map((x) => ({ ...x, space: r.space, region: r })));
+      }
     }
     if (done.length) this.ownUntil = performance.now() + OWN_ECHO_MS;
     try {

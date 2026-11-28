@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Eye of Providence studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2L28.12 23L3.88 9L16 30L28.12 9L3.88 23Z' fill='none' stroke='%23f2a93b' stroke-width='2.4' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <style>
+    :root { --bg: #17181c; --panel: #202228; --line: #34363e; --text: #e8e9ec; --muted: #9a9ca5; --accent: #f2a93b; --bad: #e5675c; color-scheme: dark; }
+    @media (prefers-color-scheme: light) { :root { --bg: #f4f3ef; --panel: #ffffff; --line: #d9d7cf; --text: #1d1f24; --muted: #6b6e76; --accent: #d9861a; --bad: #c0392b; color-scheme: light; } }
+    body { background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+           display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 0 16px; }
+    form { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 22px 24px; width: 100%; max-width: 300px; }
+    h1 { display: flex; align-items: center; gap: 8px; font-size: 16px; margin: 0 0 14px; }
+    h1 svg { color: var(--accent); }
+    input[type=password] { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+           border-radius: 6px; padding: 7px 9px; font: inherit; margin-bottom: 10px; }
+    label { display: flex; gap: 6px; align-items: center; color: var(--muted); margin-bottom: 14px; font-size: 13px; }
+    button { background: var(--accent); color: #1b1306; border: 0; border-radius: 6px; padding: 7px 16px; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    #msg { color: var(--bad); min-height: 1.2em; margin-top: 10px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <form id="gate" hidden>
+    <h1><svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2L28.12 23L3.88 9L16 30L28.12 9L3.88 23Z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><circle cx="16" cy="16" r="2.2" fill="currentColor"/></svg>Eye of Providence studio</h1>
+    <input type="password" id="pw" placeholder="Password" autocomplete="current-password" aria-label="Password">
+    <label><input type="checkbox" id="remember" checked> Remember on this device</label>
+    <button type="submit">Unlock</button>
+    <div id="msg" role="status"></div>
+  </form>
+  <script>
+  (function () {
+    'use strict';
+    var P = {"v": 1, "iter": 600000, "salt": "AJ65X3jFytWcQE8AGEgJwQ==", "iv": "3Mqx56r0F0SsUuUb", "ct": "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"};
+    var LS = 'eop.studio.key';
+    function b64(s) { return Uint8Array.from(atob(s), function (c) { return c.charCodeAt(0); }); }
+    function tob64(u8) { var s = ''; for (var i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); }
+    function store(k, v) { try { if (v === null) localStorage.removeItem(LS); else localStorage.setItem(LS, v); } catch (e) {} }
+    function saved() { try { return localStorage.getItem(LS); } catch (e) { return null; } }
+    async function derive(pw) {
+      var base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+      var bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(P.salt), iterations: P.iter }, base, 256);
+      return new Uint8Array(bits);
+    }
+    async function unlock(raw) {
+      var key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+      var pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(P.iv) }, key, b64(P.ct));
+      return new TextDecoder().decode(pt);
+    }
+    // the whole document replaced, once this page has finished loading
+    function show(html) {
+      function go() { document.open(); document.write(html); document.close(); }
+      if (document.readyState === 'complete') go();
+      else window.addEventListener('load', go, { once: true });
+    }
+    var form = document.getElementById('gate'), msg = document.getElementById('msg');
+    (async function () {
+      if (!window.crypto || !crypto.subtle) { form.hidden = false; msg.textContent = 'Needs https or localhost.'; return; }
+      if (/[?&]logout\b/.test(location.search)) store(LS, null);
+      var k = saved();
+      if (k) {
+        try { show(await unlock(b64(k))); return; } catch (e) { store(LS, null); }
+      }
+      form.hidden = false;
+      document.getElementById('pw').focus();
+      form.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        msg.style.color = 'var(--muted)'; msg.textContent = 'Unlocking…';
+        try {
+          var raw = await derive(document.getElementById('pw').value);
+          var html = await unlock(raw);
+          if (document.getElementById('remember').checked) store(LS, tob64(raw));
+          show(html);
+        } catch (err) {
+          msg.style.color = ''; msg.textContent = 'Wrong password.';
+        }
+      });
+    })();
+  })();
+  </script>
+</body>
+</html>

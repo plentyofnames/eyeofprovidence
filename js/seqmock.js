@@ -3,7 +3,9 @@
 // covers it whole, a read-only field or a value out of range ignored; a CTRL sender's type and CC,
 // a TIMBRE CC and trim, a chain's first and last each taken as a pair; a write to an unused
 // arrangement makes it used, byte 0 written 0 clears it; a line's lanes and an empty line's
-// settings refuse a WRITE (status 1). What its firmware (fw) lacks reads FF and a WRITE there is
+// settings refuse a WRITE (status 1). From 0.46: a line's lanes read in their fixed order (seq.js
+// NOTE_VIEW, CC_VIEW), its steps take a WRITE (each in its lane's range, all or nothing), byte 0
+// written 1 makes an empty line one of its track's machine. What its firmware (fw) lacks reads FF and a WRITE there is
 // ignored, a machine it lacks too. A WRITE that changes something counts as a change (37). Plus
 // the "hardware": recalling an arrangement, a track going on to its next line.
 
@@ -71,7 +73,26 @@ export class SeqUnit {
     return out;
   }
   lineBytes(i) {
-    return this.lines.get(i) ?? (this._empty ??= Q.emptyLine());
+    const l = this.lines.get(i);
+    if (!l) return this._empty ??= Q.emptyLine();
+    if (this.has(46) && !l.viewed) this.lines.set(i, SeqUnit.inView(l));
+    return this.lines.get(i);
+  }
+  // A line as 0.46 reads it: its lanes in the fixed order of its kind, each at its default when
+  // the line doesn't hold it
+  static inView(l) {
+    const view = l[Q.L.ENGINE] === Q.ENGINE.CC ? Q.CC_VIEW : Q.NOTE_VIEW;
+    const b = Uint8Array.from(l);
+    b.fill(0xFF, Q.LANES_AT);
+    b.fill(0, Q.L.IDS, Q.L.IDS + Q.MAX_LANES);
+    b[Q.L.LANES] = view.length;
+    view.forEach((id, k) => {
+      b[Q.L.IDS + k] = id;
+      const from = Q.laneOf(l, id);
+      for (let i = 0; i < Q.STEPS; i++) Q.setStep(b, k, i, from >= 0 ? Q.stepAt(l, from, i) : Q.laneDefault(id));
+    });
+    b.viewed = true;
+    return b;
   }
 
   // ---- WRITE: the status (0 taken, 1 bad range or a part that can't be written)
@@ -84,10 +105,19 @@ export class SeqUnit {
     if (space === Q.SP.LINES) {
       const i = Math.floor(addr / Q.LINE_SIZE);
       const at = i * Q.LINE_SIZE;
-      const l = this.lines.get(i);
-      if (addr + len > at + Q.LANES_AT || !l) return 1; // the lanes, another line, or an empty one
+      if (addr + len > at + Q.LINE_SIZE) return 1; // another line
+      if (this.has(46) && addr === at && data[0] === 1 && !this.lines.has(i)) {
+        // 0.46: an empty slot made a line of its track's machine
+        const made = Q.newLine(this.proj[Q.trackAddr(Math.floor(i / Q.LINES)) + Q.T.MACHINE]);
+        made.viewed = true;
+        this.lines.set(i, made);
+        this.changed();
+      }
+      const l = this.has(46) && this.lines.has(i) ? this.lineBytes(i) : this.lines.get(i);
+      if (!l || (!this.has(46) && addr + len > at + Q.LANES_AT)) return 1; // an empty one; before 0.46 the lanes
       line = [l, Uint8Array.from(l)];
       this._writeLine(l, addr - at, data);
+      if (addr + len > at + Q.LANES_AT && !this._writeSteps(l, addr - at, data)) return 1;
     } else if (space === Q.SP.PROJECT) this._writeProject(addr, data);
     else {
       for (let a = Math.floor(addr / Q.ARR_SIZE); a < Q.ARRS && a * Q.ARR_SIZE < addr + len; a++) this._writeArr(a, addr, data);
@@ -250,6 +280,39 @@ export class SeqUnit {
       if (sc < 0x1000) Q.put16(l, Q.L.SCALE, sc);
     }
     if (l.slice(0, Q.L.LANES).some((x, k) => x !== before[k])) l[Q.L.UNSAVED] = 1;
+  }
+
+  // 0.46: the steps a WRITE covers, all or nothing (seqspace.c lanes_onto); false: refused
+  _writeSteps(l, off, src) {
+    const view = l[Q.L.ENGINE] === Q.ENGINE.CC ? Q.CC_VIEW : Q.NOTE_VIEW;
+    const from = Math.max(off, Q.LANES_AT);
+    const to = Math.min(off + src.length, Q.LANES_END);
+    if (to <= from) return true;
+    if (to > Q.LANES_AT + view.length * Q.LANE_SIZE) return false;
+    const next = new Map(); // k*64+i -> value
+    for (let a = from - ((from - Q.LANES_AT) % 2); a < to; a += 2) {
+      const k = Math.floor((a - Q.LANES_AT) / Q.LANE_SIZE);
+      const i = ((a - Q.LANES_AT) % Q.LANE_SIZE) / 2;
+      let v = Q.u16(l, a);
+      if (a >= off && a < off + src.length) v = (v & 0xFF00) | src[a - off];
+      if (a + 1 >= off && a + 1 < off + src.length) v = (v & 0x00FF) | (src[a + 1 - off] << 8);
+      v = Q.s16(v);
+      if (!Q.laneValueOk(view[k], v)) return false;
+      next.set(k * Q.STEPS + i, v);
+    }
+    let last = 0;
+    const s0 = l[Q.L.START] % Q.STEPS;
+    for (const [ki, v] of next) {
+      const k = Math.floor(ki / Q.STEPS);
+      const i = ki % Q.STEPS;
+      Q.setStep(l, k, i, v);
+      last = Math.max(last, ((i + Q.STEPS - s0) % Q.STEPS) + 1);
+    }
+    if (next.size) {
+      l[Q.L.FILLED] = Math.max(l[Q.L.FILLED], l[Q.L.LENGTH], last);
+      l[Q.L.UNSAVED] = 1;
+    }
+    return true;
   }
 
   // A line's length as SEQ LEN sets it (lanes.c line_set_length): the steps past it kept; longer
