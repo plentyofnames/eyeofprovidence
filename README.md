@@ -25,7 +25,8 @@ and open <http://localhost:8000/>. After pulling a newer version, hard-reload (C
 ## Requirements
 
 - **Chrome, Edge** or another browser with Web MIDI and SysEx. Safari has no Web MIDI. The browser asks for MIDI/SysEx permission once.
-- For a real unit: a BCR32 running Rotary Club 0.23 or later, on USB (the sequencer view: 0.39 or later). **BCR32 (MIDI)**: pick the port (one named like `BCR32` / `BCR-32` comes first), **Connect**. Older firmware is refused.
+- For a real unit: a BCR32 running Rotary Club 0.23 or later, on USB (the sequencer view: 0.39 or later). **BCR32 (MIDI)**: pick the port (one named like `BCR32` / `BCR-32` comes first), **Connect**. Older firmware is refused. Once you've connected to one and MIDI is allowed, the page connects to it by itself when it opens (with a BCR32 port there).
+- **The handbook** ([handbook.html](https://plentyofnam.es/eyeofprovidence/handbook.html), [handbook.pdf](https://plentyofnam.es/eyeofprovidence/handbook.pdf) to print), linked in the header: every machine's lanes, edit mode, the project menu, the keys. Copied from `bcr32-fw/docs` by `make handbook` there.
 
 ## Use
 

@@ -886,6 +886,8 @@ function welcome() {
       h('button', { onclick: go(openImport) }, 'Import Night Shift'),
       h('button', { onclick: go(() => $('#fileinput').click()) }, 'Open .bin'),
       h('button', { onclick: go(() => ((S.store.loaded = true), renderAll())) }, 'Start blank')),
+    h('p', { class: 'hint' }, h('a', { href: 'handbook.html', target: '_blank', rel: 'noopener' }, 'Handbook'), ' · ',
+      h('a', { href: 'handbook.pdf', target: '_blank', rel: 'noopener' }, 'to print (PDF)')),
     h('p', { class: 'hint' }, 'Chrome or Edge. Unofficial; not made by Behringer.'));
 }
 
@@ -1520,6 +1522,21 @@ function init() {
   if (new URLSearchParams(location.search).has('demo')) {
     $('#target').value = 'mock';
     connect();
+  } else autoConnect();
+}
+
+// The BCR32 used last time, connected at once when the page opens: only with MIDI allowed already
+// (no prompt) and a BCR32 port there; else the Connect button as before.
+async function autoConnect() {
+  if (!S.prefs.lastPort || S.conn || (await midiPermission()) !== 'granted') return;
+  try {
+    const pairs = await refreshPorts();
+    if (S.conn || !pairs.some((p) => BCR32_NAME.test(p.name))) return;
+    $('#target').value = 'midi';
+    renderToolbar();
+    await connect();
+  } catch {
+    // stays offline: Connect
   }
 }
 

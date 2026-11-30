@@ -1,0 +1,742 @@
+<title>Rotary Club Handbook</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap">
+<style>
+/* Layout: a light grey desk, one paper sheet per page (a machine, edit mode, the menu, the
+   everyday keys). The panel is drawn light so it prints: a pale grey unit, keys tinted in the
+   Zaquencer's lane colours with dark text. In the lane tables, grey rows work the same on every
+   machine; white rows are the machine's own. Deliberately one look: printed paper. */
+:root {
+  --desk: #e4e2dc;
+  --paper: #f8f7f3;
+  --ink: #1d1f24;
+  --ink-2: #4f535c;
+  --ink-3: #8a877e;
+  --rule: #d9d6cd;
+  --same: #ebe9e3;
+  --hi: #fff2b8;
+  --panel: #23262c;
+  --unit: #ebe9e3;
+  --unit-edge: #8f8b80;
+  --key-face: #fbfaf7;
+  --red: #e5483f;
+  --display: "Saira Semi Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+  --body: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+html { background: var(--desk); }
+body {
+  background: var(--desk);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 14px;
+  line-height: 1.45;
+  padding-block: 0 40px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--desk); }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+
+/* the bar: name, search, the pages */
+.top {
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5;
+  background: var(--desk);
+  max-width: 1000px; margin: 0 auto; padding-block: 14px 10px;
+  display: flex; flex-direction: column; gap: 10px;
+  border-bottom: 1px solid var(--rule);
+}
+.brand { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.brand h1 { font-family: var(--display); font-weight: 700; font-size: 22px; letter-spacing: .03em; text-transform: uppercase; margin: 0; line-height: 1; }
+.brand h1 span { color: var(--red); }
+.brand .ver { font-family: var(--display); font-weight: 600; font-size: 12px; letter-spacing: .06em; color: var(--ink-2); text-transform: uppercase; margin-left: 8px; }
+.find { position: relative; flex: 0 1 300px; min-width: 0; }
+.find input {
+  width: 100%; box-sizing: border-box; font: 500 14px var(--body); color: var(--ink);
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 10px;
+}
+.find input::placeholder { color: var(--ink-3); }
+nav { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 2px; }
+nav .grp { display: flex; gap: 4px; align-items: center; flex: none; }
+nav .grp > b { font-family: var(--display); font-weight: 600; font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); margin-right: 2px; }
+nav a {
+  font-family: var(--display); font-weight: 600; font-size: 13px; letter-spacing: .03em; text-decoration: none;
+  color: var(--ink-2); padding: 3px 9px; border-radius: 4px; white-space: nowrap;
+}
+nav a:hover { background: var(--same); color: var(--ink); }
+nav a.on { background: var(--panel); color: #f1f2f4; }
+
+/* search results */
+.results { max-width: 1000px; margin: 14px auto 0; background: var(--paper); border-radius: 4px; box-shadow: 0 1px 2px rgba(30,30,30,.12), 0 8px 28px rgba(30,30,30,.1); padding: 10px 0; }
+.results p { margin: 6px 24px; color: var(--ink-2); }
+.results button {
+  display: grid; grid-template-columns: 11em 1fr; gap: 2px 14px; width: 100%; text-align: left; background: none; border: 0;
+  padding: 7px 24px; font: inherit; color: inherit; cursor: pointer;
+}
+.results button:hover, .results button:focus-visible { background: var(--same); }
+.results .where { font-family: var(--display); font-weight: 600; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--ink-2); }
+.results .what b { font-weight: 600; }
+.results .what span { color: var(--ink-2); }
+.results mark { background: var(--hi); color: inherit; }
+
+/* a page: a sheet of paper */
+.sheet {
+  max-width: 1000px; margin: 18px auto 0; box-sizing: border-box;
+  background: var(--paper); border-radius: 2px;
+  box-shadow: 0 1px 2px rgba(30,30,30,.12), 0 8px 28px rgba(30,30,30,.1);
+  padding: 26px 30px 30px;
+  display: flex; flex-direction: column; gap: 22px;
+}
+.head { display: flex; justify-content: space-between; align-items: flex-end; gap: 10px 24px; flex-wrap: wrap; border-bottom: 2px solid var(--ink); padding-bottom: 8px; }
+.head h2 { font-family: var(--display); font-weight: 700; font-size: 30px; letter-spacing: .02em; text-transform: uppercase; margin: 0; line-height: 1; text-wrap: balance; }
+.head p { margin: 6px 0 0; color: var(--ink-2); max-width: 62ch; }
+.modes { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; font-family: var(--display); font-weight: 600; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--ink-3); }
+.modes span { padding: 1px 5px; border-radius: 3px; }
+.modes span.on { background: var(--panel); color: #f1f2f4; }
+h3 { font-family: var(--display); font-weight: 700; font-size: 15px; letter-spacing: .07em; text-transform: uppercase; margin: 0 0 8px; padding-bottom: 3px; border-bottom: 1px solid var(--rule); display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+h3 small { font-family: var(--body); font-weight: 400; font-size: 12px; letter-spacing: 0; text-transform: none; color: var(--ink-2); }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -2px; margin-right: 5px; border: 1px solid var(--rule); }
+
+/* the panel drawing */
+figure { margin: 0; }
+.draw { overflow-x: auto; }
+.draw svg { display: block; width: 100%; min-width: 600px; height: auto; }
+.draw svg .key { cursor: pointer; }
+.draw svg .key:hover rect { stroke: var(--ink); stroke-width: 2; }
+figcaption { font-size: 12px; color: var(--ink-2); margin-top: 6px; }
+
+/* lane rows */
+.rows { display: flex; flex-direction: column; border-top: 1px solid var(--rule); }
+.rh, .lr { display: grid; grid-template-columns: 9.6em 1.7fr 1.25fr 1fr 1fr; gap: 4px 16px; padding: 8px 10px; border-bottom: 1px solid var(--rule); }
+.rh { font-family: var(--display); font-weight: 600; font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); padding-block: 5px; }
+.lr { font-size: 13px; }
+.lr > div { min-width: 0; }
+.lr.same { background: var(--same); }
+.flash { animation: flash 1.6s ease-out; }
+@keyframes flash { from { background: var(--hi); } }
+@media (prefers-reduced-motion: reduce) { .flash { animation: none; background: var(--hi); } }
+.lr .none { color: var(--ink-3); }
+.lr .note { display: block; color: var(--ink-2); font-size: 12px; margin-top: 3px; }
+.kc { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
+.kc small { color: var(--ink-3); font-size: 11.5px; }
+.chip {
+  font-family: var(--display); font-weight: 600; font-size: 12.5px; letter-spacing: .05em; text-transform: uppercase;
+  background: var(--key-face); background: color-mix(in srgb, var(--c, #8f8b80) 18%, #ffffff); color: var(--ink);
+  border: 1px solid var(--c, var(--unit-edge)); border-bottom-width: 2.5px; border-radius: 3px; padding: 0 7px 0.5px; white-space: nowrap; line-height: 1.4;
+}
+.chip.k { background: transparent; color: var(--ink); border: 1px solid var(--ink-2); border-radius: 50%; padding: 0 6px; min-width: 1.6em; text-align: center; }
+
+/* two-column notes and tables */
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 32px; }
+.cols > section { min-width: 0; }
+ul.facts { margin: 0; padding-left: 1.1em; display: flex; flex-direction: column; gap: 5px; }
+ul.facts li::marker { color: var(--ink-3); }
+dl.kv { margin: 0; display: grid; grid-template-columns: 9em 1fr; gap: 6px 14px; font-size: 13.5px; }
+dl.kv dt { font-weight: 600; }
+dl.kv dd { margin: 0; min-width: 0; }
+dl.kv .r { scroll-margin-top: 140px; }
+.table { display: flex; flex-direction: column; border-top: 1px solid var(--rule); }
+.tr { display: grid; grid-template-columns: 4.2em 9em 1fr 11em; gap: 4px 14px; padding: 7px 10px; border-bottom: 1px solid var(--rule); font-size: 13px; scroll-margin-top: 140px; }
+.tr.th { font-family: var(--display); font-weight: 600; font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); padding-block: 5px; }
+.tr.off { color: var(--ink-3); background: var(--same); }
+.tr > div { min-width: 0; }
+.tr .nm { font-weight: 600; }
+.menu .tr { grid-template-columns: 8.5em 1fr; }
+.lr { scroll-margin-top: 140px; }
+
+/* machine cards */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+.card { display: flex; flex-direction: column; gap: 5px; text-decoration: none; border: 1px solid var(--rule); border-radius: 4px; padding: 12px 14px; background: var(--paper); }
+.card:hover { border-color: var(--ink-2); }
+.card b { font-family: var(--display); font-weight: 700; font-size: 17px; letter-spacing: .03em; text-transform: uppercase; }
+.card span { font-size: 12.5px; color: var(--ink-2); }
+.card em { font-style: normal; font-size: 11.5px; color: var(--ink-3); }
+.card.off { background: var(--same); }
+.hint { font-size: 12.5px; color: var(--ink-2); margin: 0; }
+footer { max-width: 1000px; margin: 16px auto 0; font-size: 12px; color: var(--ink-2); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.printnote { max-width: 1000px; margin: 14px auto 0; font-size: 12.5px; color: var(--ink-2); }
+
+/* print: the sheets alone, one to a page, colours kept */
+@media print {
+  @page { size: A4; margin: 9mm 11mm; }
+  html, body { background: #ffffff; padding: 0; margin: 0; }
+  body::before, .top, .results, footer, .printnote, figcaption.tip { display: none; }
+  .sheet { box-shadow: none; margin: 0; padding: 0; max-width: none; border-radius: 0; gap: 16px; break-after: page; }
+  .sheet:last-child { break-after: auto; }
+  .draw { overflow: visible; }
+  .draw svg { min-width: 0; }
+  .lr, .tr, .card, dl.kv dt, dl.kv dd, h3 { break-inside: avoid; }
+  h3 { break-after: avoid; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  /* a page holds a sheet: smaller type, the drawing narrower */
+  body { font-size: 9.5px; line-height: 1.35; }
+  .head { padding-bottom: 5px; }
+  .head h2 { font-size: 20px; }
+  .head p { font-size: 9.5px; margin-top: 3px; }
+  .modes { font-size: 8px; }
+  h3 { font-size: 10.5px; margin-bottom: 4px; }
+  h3 small, .legend { font-size: 8.5px; }
+  .draw svg { width: 48%; margin: 0 auto; }
+  figure .draw svg[viewBox$="1060 452"] { width: 82%; }
+  figcaption { font-size: 8.5px; margin-top: 2px; }
+  .sheet { gap: 10px; }
+  .rh { grid-template-columns: 7.2em 1.7fr 1.25fr 1fr 1fr; font-size: 7.5px; padding: 3px 6px; gap: 2px 10px; }
+  .lr { grid-template-columns: 7.2em 1.7fr 1.25fr 1fr 1fr; font-size: 8.1px; line-height: 1.25; padding: 2px 6px; gap: 2px 10px; }
+  .lr .note { font-size: 8.2px; margin-top: 1px; }
+  .kc { flex-direction: row; align-items: baseline; gap: 5px; }
+  .kc small { font-size: 7px; }
+  .chip { font-size: 8.5px; padding: 0 5px; }
+  .cols { gap: 10px 22px; }
+  ul.facts, dl.kv { font-size: 9px; gap: 3px 10px; }
+  dl.kv { grid-template-columns: 7.5em 1fr; }
+  .tr { font-size: 9px; padding: 3px 6px; }
+  .tr.th { font-size: 7.5px; }
+  .cards { gap: 6px; }
+  .card { padding: 6px 8px; }
+  .card b { font-size: 12px; }
+  .card span { font-size: 9px; }
+}
+
+@media screen and (max-width: 760px) {
+  .sheet { padding: 18px 16px 22px; }
+  .head h2 { font-size: 24px; }
+  .rh { display: none; }
+  .lr { grid-template-columns: 1fr; gap: 6px; }
+  .lr > div[data-h]::before { content: attr(data-h); display: block; font-family: var(--display); font-weight: 600; font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
+  .lr > div.empty { display: none; }
+  .cols { grid-template-columns: 1fr; }
+  .tr, .menu .tr { grid-template-columns: 1fr; gap: 3px; }
+  .tr.th { display: none; }
+  dl.kv { grid-template-columns: 1fr; gap: 2px; }
+  dl.kv dd { margin-bottom: 8px; }
+  .results button { grid-template-columns: 1fr; }
+}
+</style>
+
+<div class="top">
+  <div class="brand">
+    <h1>Rotary Club <span>·</span> Handbook<span class="ver">M1 0.46</span></h1>
+    <div class="find"><input id="q" type="search" placeholder="Find a setting: tempo, glide, chord…" aria-label="Find a setting" autocomplete="off"></div>
+  </div>
+  <nav id="nav" aria-label="Pages"></nav>
+</div>
+<div id="results" class="results" hidden></div>
+<main id="page"></main>
+<footer><span>Rotary Club M1 0.46 for the BCR32 · docs/handbook.html</span><span>Editor: <a href="https://plentyofnam.es/eyeofprovidence/">plentyofnam.es/eyeofprovidence</a></span></footer>
+
+<script>
+"use strict";
+
+/* ---------------------------------------------------------------- the lanes */
+
+// the Zaquencer's lane colours, deep enough to read on paper
+const C = { red: "#d6453c", orange: "#e07b22", yellow: "#c9a40e", green: "#2f9e52", lime: "#7fae22", teal: "#1f9a8e", blue: "#2f86cf" };
+
+// a lane on a key: n its name on the key, c its colour, the turn, pushed and turned, pushed alone, the ring
+const SHARED = {
+  mute: { k: 3, n: "MUTE", c: C.yellow,
+    turn: "Left: muted. Right: plays, then a trig condition a notch: 1:2 … 4:4, 90 … 10 %, FILL, 1st, PRE, NEI (the track before's), each followed by its not.",
+    ring: "Whole: plays. A:B its part of the ring; %: a bar; FILL, 1st, PRE, NEI: a pattern, the nots its gaps." },
+  delay: { k: 4, n: "DELAY", c: C.yellow,
+    turn: "Early or late, 1 tick a notch (120 a 16th), up to half a 16th either way; quicker turns go faster.",
+    pushed: "1 tick a notch, no acceleration.", ring: "From the middle: left early, right late." },
+  skip: { k: 10, n: "SKIP", c: C.orange, turn: "Left: skipped, it takes no time. Right: plays.", ring: "Dark: skipped." },
+  start: { k: 11, n: "START", c: C.yellow, turn: "A notch on knob n: the loop starts at step n." },
+  seqlen: { k: 12, n: "SEQ LEN", c: C.lime,
+    turn: "A notch on knob n: the line ends at step n. Longer repeats it from step 1; shorter keeps the rest.",
+    pushed: "On the first page: step 32 + n." },
+  offset: { k: 13, n: "OFFSET", c: C.green, turn: "A notch on knob n, inside the loop: each pass begins at step n." },
+  div: { k: 14, n: "DIV", c: C.green,
+    turn: "Each step's length: ½, 1, 1½, 2, 3 or 4 steps. SELECT: the line's step, 1/32t 1/32 1/16t 1/16 1/8t 1/8 1/4t 1/4 1/2 a bar.",
+    pushed: "Every half step: 2½ and 3½ too.", ring: "A whole step a quarter, 4 steps the whole ring; dark when skipped." },
+  retrig: { k: 15, n: "RETRIG", c: C.teal, printed: "SHUFFLE on the panel",
+    turn: "Notes in the step: 1, 2, 3, 4, 6, 8. Key 15 again: the roll's length, 1, 2, 3, 4, 6, 8 steps over the muted steps after it (a step that may play cuts it). Again: its fade, −8 out … +8 in. Again: the notes.",
+    pushed: "Every count: 5 and 7 notes or steps too.", ring: "A dot a note; the roll's length a bar; the fade from the middle." },
+  dir: { k: 16, n: "DIR", c: C.blue, turn: "The knobs rest. SELECT: forward, backward, ping-pong, pendulum, random." },
+};
+
+const CTRL = (k) => ({ k, n: k === 6 ? "CTRL α" : "CTRL β", c: C.teal,
+  turn: "All the way left: off, nothing sent. Then 0–127; quicker turns go faster. Sent before the note, muted or not; not when a condition skips the step.",
+  pushed: "1 a notch.", push: "Glide to the next step's value. A turn keeps it; off ends it.",
+  ring: "A bar; dotted: a glide; dark: off.", note: `What it sends: EDIT ${k === 6 ? 25 : 26}.` });
+
+const PITCH = {
+  m303: { k: 1, n: "PITCH", c: C.red, turn: "2 notches a note of the line's scale; quicker turns go faster.", pushed: "Semitones, off the scale too.",
+    push: "Slide into the next step; the next step plays (the 303's rule).", ring: "A dot, C0–C6; dotted: a slide." },
+  zaq: { k: 1, n: "PITCH", c: C.red, turn: "2 notches a note of the line's scale; quicker turns go faster.", pushed: "Semitones, off the scale too.",
+    push: "Glide: held into the next step's notes, legato (for the synth's portamento).", ring: "A dot, C0–C6; dotted: a glide." },
+  knights: { k: 1, n: "PITCH", c: C.red, turn: "2 notches a note of the scale, −18 … +24 semitones from the recording's own speed (0 = C4 = 0 V). Shown as +7, 0, −12.",
+    pushed: "Semitones.", ring: "A dot.", note: "No glide: the Typhoon's gates need their gaps." },
+};
+const VEL = {
+  m303: { k: 2, n: "VEL", c: C.orange, turn: "A notch right: accent. Left: normal.", ring: "Whole: accent; a quarter: normal." },
+  zaq: { k: 2, n: "VEL", c: C.orange, turn: "0–127; quicker turns go faster. 0 plays nothing.", pushed: "1 a notch.", ring: "A bar; dark at 0.", note: "A roll's fade works on it." },
+  knights: { k: 2, n: "VEL", c: C.orange, turn: "0–127; quicker turns go faster. 0 plays nothing.", pushed: "1 a notch.", ring: "A bar; dark at 0.",
+    note: "Goes out as 26–127, above the Typhoon's 1 V, for the FH-2's VelGate." },
+};
+const NOTE_VALUES = "1/96, 1/32t, 1/32, 1/16t, 1/16, 1/8t, 1/8, 1/4t, 1/4, 1/2t, 1/2, 1 bar t, 1 bar, 2 bars t, 2 bars, 4 bars";
+const LEN = {
+  m303: { k: 5, n: "LEN", c: C.green, turn: "Right: slide (to the same pitch: a tie); the next step plays. Left: a normal note, the 303's gate (70 ticks).",
+    pushed: "The gate, 1–119 ticks; quicker turns go faster. One past 119: slide.", ring: "1–70 ticks 1–4 LEDs, to 119 up to 14; whole: slide." },
+  zaq: { k: 5, n: "LEN", c: C.green, turn: `The 16 note values: ${NOTE_VALUES}. Notes may outlast their step.`,
+    pushed: "In between: a twelfth a notch, of a 16th up to a quarter, of a quarter up to a bar, of a bar beyond; quicker turns go faster. Shown in 16ths: 1.08.",
+    ring: "A bar: a 96th one LED, four bars the ring." },
+  knights: { k: 5, n: "LEN", c: C.green, turn: `The play note's length, the 16 note values: ${NOTE_VALUES}.`,
+    pushed: "In between: a twelfth a notch, as on the other note machines; shown in 16ths.", ring: "A bar.", note: "The Typhoon's 2 ms gaps are kept: a gate rising again cuts the one before." },
+};
+const CHORD = {
+  zaq: { k: 9, n: "CHORD", c: C.red, turn: "Off, 12 chords (min, maj, dim, aug, dim7, m7b5, m7, mMaj7, 7, 6, maj7, maj7#5), then 11 intervals (+m2 … +M7) over the step's pitch.",
+    pushed: "The root an octave below or above too.", ring: "A dot by kind; the first or last LED: the octave." },
+  plaits: { k: 9, n: "CHORD", c: C.red, turn: "Plaits' 11 chords: OCT, 5, sus4, m, m7, m9, m11, 69, M9, M7, M. Sent on the chord CC (EDIT 22) just before the note.",
+    pushed: "The inversion on TIMBRE: Plaits' 20 steps (inv1–3, then an octave up), sent on the TIMBRE CC (EDIT 16).", ring: "A dot by chord." },
+};
+const REC = { k: 8, n: "REC", c: C.blue, turn: "Off, then the 16 note values: how long the step records (the Typhoon stops at a full buffer).",
+  pushed: "The record's own delay, 1 tick a notch.", ring: "A bar.", note: "A muted step still records; a condition holds for both." };
+const CCL = (k, n) => ({ k, n: `CC ${n}`, c: C.teal,
+  turn: "All the way left: off, nothing sent. Then 0–127; quicker turns go faster. SELECT: what it sends (off, program change, aftertouch, pitch bend, CC 0–127).",
+  pushed: "1 a notch.", push: "Glide to the next step's value.", ring: "A bar; dotted: a glide; dark: off or muted.",
+  note: n <= 2 ? `Also on EDIT ${n === 1 ? 25 : 26}.` : "" });
+
+const MODE_ORDER = ["off", "Generic", "M303", "Plaits Chords", "TD-3", "TX81Z", "Proteus 2000", "Knights Sampler", "CC"];
+
+// per machine: the 16 keys' lanes (null: nothing there), notes on shared lanes, what it sends, its edit knobs
+const noteLanes = (pitch, vel, len, chord) => [pitch, vel, SHARED.mute, SHARED.delay, len, CTRL(6), CTRL(7), null, chord,
+  SHARED.skip, SHARED.start, SHARED.seqlen, SHARED.offset, SHARED.div, SHARED.retrig, SHARED.dir];
+
+const SENDERS = "off, program change, aftertouch, pitch bend, CC 0–127";
+const MACHINES = [
+  { id: "m303", name: "M303", mode: "M303", short: "TB-303 lines: accent, slide, the gate in ticks.",
+    lead: "A TB-303 line over MIDI for an Acidlab-style converter: notes, with the slide and accent as gate notes.",
+    keys: noteLanes(PITCH.m303, VEL.m303, LEN.m303, null),
+    notes: { 3: "A step slid into follows its first note: muted or plays only. Muting a step takes the slide before it off.",
+      15: "No fade here: an M303 plays its accents as they are." },
+    sends: ["Notes on the track's channel; the slide as C-2 and the accent as D-2, held with the note.",
+      "A slide holds the gate into the next step, so the next step always plays.",
+      "CTRL α, β: a CC, program change, aftertouch or pitch bend each step."],
+    edit: [[25, "CTRL α's sender: " + SENDERS + "."], [26, "CTRL β's sender."], [20, "Its accent (D-2) to a gate jack."], [21, "Its slide (C-2) to a gate jack."]] },
+  { id: "td3", name: "TD-3", mode: "TD-3", short: "As the M303, with velocity accents and overlapping slides.",
+    lead: "Behringer's TD-3 over plain MIDI: the M303's lanes, with accents as velocity and slides as overlapping notes.",
+    keys: noteLanes(PITCH.m303, VEL.m303, LEN.m303, null),
+    notes: { 2: "Normal notes go out at velocity 64, accents at 127 (the TD-3 accents above 96).",
+      3: "A step slid into follows its first note: muted or plays only. Muting a step takes the slide before it off.",
+      15: "No fade here: a TD-3 plays its accents as they are." },
+    sends: ["Notes at velocity 64, accents at 127; no gate notes.",
+      "A slide: the next note starts 20 ticks before the last ends. A tie strikes the same pitch again, overlapping, so an accented tie keeps its accent.",
+      "CTRL α, β: a CC, program change, aftertouch or pitch bend each step (CC 74 moves a TD-3-MO's cutoff)."],
+    edit: [[25, "CTRL α's sender: " + SENDERS + "."], [26, "CTRL β's sender."], [20, "Its accent (a velocity above 100) to a gate jack."], [21, "Its slide (a note struck while another sounds) to a gate jack."]] },
+  { id: "generic", name: "Generic", mode: "Generic", short: "Any MIDI synth: notes, chords, velocity, lengths.",
+    lead: "Any MIDI synth: notes and chords on the track's channel, velocity 0–127, note lengths up to four bars.",
+    keys: noteLanes(PITCH.zaq, VEL.zaq, LEN.zaq, CHORD.zaq), notes: {},
+    sends: ["Notes and chords, up to 8 at once on a track; a pitch struck again ends the one still sounding.",
+      "A glide holds the notes into the next step's, for the synth's legato or portamento.",
+      "CTRL α, β: a CC, program change, aftertouch or pitch bend each step."],
+    edit: [[25, "CTRL α's sender: " + SENDERS + "."], [26, "CTRL β's sender."]] },
+  { id: "plaits", name: "Plaits Chords", mode: "Plaits Chords", short: "Plaits' chord engine through the FH-2: chord and inversion as CCs.",
+    lead: "Mutable Plaits' chord engine through the FH-2: the root as a note, the chord and its inversion as CCs for HARMONICS and TIMBRE.",
+    keys: noteLanes(PITCH.zaq, VEL.zaq, LEN.zaq, CHORD.plaits), notes: {},
+    sends: ["Only the root as a note (V/OCT and TRIG through the FH-2); Plaits plays the chord.",
+      "The chord on its CC (EDIT 22, 20 at first) and the inversion on the TIMBRE CC (EDIT 16, 21 at first), just before the note and only then.",
+      "A rest or a muted step sends no chord CC, so the chord sounding stays.",
+      "For TIMBRE: its attenuverter fully clockwise, the knob fully left."],
+    edit: [[14, "CHORD TRIM: the chord CC's trim, ±20 CC steps."], [15, "TIMBRE TRIM: the inversion CC's trim, ±20."], [16, "TIMBRE CC: the inversion's CC, 0–127 or none. Pushed: 1 a notch."],
+      [22, "CHORD CC: the chord's CC, 0–127. Pushed: 1 a notch."], [25, "CTRL α's sender."], [26, "CTRL β's sender."]] },
+  { id: "tx81z", name: "TX81Z", mode: "TX81Z", short: "Plays as Generic; its controls by name on the senders.",
+    lead: "Yamaha's TX81Z: plays as Generic; what it adds is its controls by name on CTRL α and β's senders.",
+    keys: noteLanes(PITCH.zaq, VEL.zaq, LEN.zaq, CHORD.zaq), notes: {},
+    sends: ["Notes and chords as Generic.",
+      "Its controls on the senders, first: breath (CC 2), mod wheel (1), foot (4), portamento time (5), volume (7), pan (10), pitch bend; then everything else.",
+      "Breath moves BC pitch and EG bias and LFO depth; foot the volume and LFO depth; as the voice sets them. Its Cont. Change setting must be Norm."],
+    edit: [[25, "CTRL α's sender: its controls by name first, then " + SENDERS + "."], [26, "CTRL β's sender, the same."]] },
+  { id: "proteus", name: "Proteus 2000", mode: "Proteus 2000", short: "Plays as Generic; its 12 realtime controllers by name.",
+    lead: "E-mu's Proteus 2000: plays as Generic; its realtime controllers by name on CTRL α and β's senders.",
+    keys: noteLanes(PITCH.zaq, VEL.zaq, LEN.zaq, CHORD.zaq), notes: {},
+    sends: ["Notes and chords as Generic.",
+      "On the senders, first: Tone 21, Presence 22, Shape 23, Image 24, Attack 25, Decay/Rel 26, Movement 27, LFO rate 28, Dynamic 1 80, Dynamic 2 81, FX A 91, FX B 93; mod wheel 1, pedal 4, pressure, pitch bend, volume 7, pan 10.",
+      "A preset's patchcords say what each does."],
+    edit: [[25, "CTRL α's sender: its controls by name first, then " + SENDERS + "."], [26, "CTRL β's sender, the same."]] },
+  { id: "knights", name: "Knights Sampler", mode: "Knights Sampler", short: "The Typhoon's RAM machine: a play note, a record gate, START.",
+    lead: "Your Typhoon's RAM machine through the FH-2: one mono play note, a record gate, velocity for the VelGate, START, DECAY and FEEDBACK on the CTRL lanes.",
+    keys: [PITCH.knights, VEL.knights, SHARED.mute, SHARED.delay, LEN.knights,
+      Object.assign(CTRL(6), { note: "START at first (CC 16), shown in ms of the TIME window; latched at the play's rise. What it sends: EDIT 25." }),
+      Object.assign(CTRL(7), { note: "DECAY at first (CC 17). What it sends: EDIT 26." }), REC, null,
+      SHARED.skip, SHARED.start, SHARED.seqlen, SHARED.offset, SHARED.div, SHARED.retrig, SHARED.dir],
+    notes: { 3: "A muted step still records.", 4: "On a step that records and plays, DELAY picks the take: a notch left of the record plays the old take (3 ms early); with it or later, the new one. The screen says old take or new take." },
+    sends: ["The play as one note, C4 at 0 V on a ±5 V output: the recording's own speed.",
+      "The record gate as note 0 (C-2), for an FH-2 Gate trigger into TRIG / HOLD.",
+      "Velocity 26–127 for the VelGate into WET / FBK.",
+      "Every gate is low and high at least 2 ms; a step's play and record never rise within 2 ms of each other."],
+    edit: [[14, "TIME: the Typhoon's window, 250 ms, 500 ms, 1 s, 2 s (1 s at first); START shows in ms of it."],
+      [25, "CTRL α's sender (β's on 26): START 16, DECAY 17, FEEDBACK 18 first, then " + SENDERS + "."],
+      [20, "Its record gate to a gate jack."], [28, "Its velocity gate to a CV: the Typhoon's play input."]] },
+  { id: "cc", name: "CC machine", mode: "CC", short: "No notes: 8 CCs a step, each gliding.",
+    lead: "No notes: up to 8 CCs a step, each off or 0–127, each step able to glide to the next.",
+    keys: [CCL(1, 3), CCL(2, 4), SHARED.mute, SHARED.delay, CCL(5, 5), CCL(6, 1), CCL(7, 2), CCL(8, 6), CCL(9, 7),
+      SHARED.skip, SHARED.start, SHARED.seqlen, SHARED.offset, SHARED.div, CCL(15, 8), SHARED.dir],
+    notes: { 3: "A muted step sends nothing; its rings dark." },
+    sends: ["CC 1–8 on the track's channel, each step's value at its start, then the glide's as time gets to them.",
+      "No notes and no retrigs: key 15 is CC 8 here.",
+      "Its lines hold only MUTE, DELAY, SKIP, the step lengths and the 8 CCs."],
+    edit: [[25, "CC 1's sender (or SELECT on key 6)."], [26, "CC 2's sender (or SELECT on key 7)."]] },
+];
+
+/* ---------------------------------------------------------------- edit mode, the menu, everyday */
+
+const KG = { line: "#2f9e52", track: "#2f86cf", machine: "#7a5fd0", send: "#1f9a8e", jack: "#c9a40e" };
+const EDIT = [
+  [1, "TEMPO", KG.line, "The tempo playing: 1 BPM a notch, quicker turns up to 4. Inverted: an arrangement's own. A push alone: back to the project's. INST held + a turn: the arrangement recalled last gets its own.", "0.1 BPM."],
+  [2, "SHUFFLE", KG.line, "The line's: the project's first, then 50–75 %. Inverted: its own."],
+  [6, "SCALE", KG.line, "The line's: the project's first, then chromatic, major, minor, harm minor, mel minor, dorian, phrygian, lydian, mixolydian, locrian, maj pent, min pent, blues, whole tone."],
+  [7, "ROOT", KG.line, "The line's: the project's first, then C … B."],
+  [8, "TRANSPOSE", KG.line, "Right: the track follows the keyboard's transpose (the menu's TRANSPOSE). Left: fixed."],
+  [13, "MODE", KG.track, "The machine: off, Generic, M303, Plaits Chords, TD-3, TX81Z, Proteus 2000, Knights Sampler, CC. Off sends nothing and keeps the line."],
+  [14, "CHORD TRIM|or TIME", KG.machine, "Plaits Chords: the chord CC's trim, ±20 CC steps, to land each chord in the middle of Plaits' zone for it. Knights Sampler: the Typhoon's TIME window, 250 ms, 500 ms, 1 s, 2 s, so START reads in ms."],
+  [15, "TIMBRE|TRIM", KG.machine, "Plaits Chords: the inversion CC's trim, ±20 CC steps, so each inversion lands on its step of TIMBRE."],
+  [16, "TIMBRE|CC", KG.machine, "Plaits Chords: the CC the inversion goes out on, for TIMBRE: 0–127 or none (21 at first).", "1 a notch."],
+  [17, "OUTPUT", KG.track, "USB, DIN A, DIN B, or none (the jacks only)."],
+  [18, "CHANNEL", KG.track, "The MIDI channel, 1–16."],
+  [19, "GATE|JACK", KG.jack, "Its gate to a gate jack: off, Gate 1–4, then Trig 1–4 (5 ms at each rise).", "10 V instead of 5 V."],
+  [20, "ACCENT|JACK", KG.jack, "Its accent to a gate jack: an M303's D-2, a Knights Sampler's record, else a velocity above 100.", "10 V."],
+  [21, "SLIDE|JACK", KG.jack, "Its slide to a gate jack: an M303's C-2, else a note struck while another sounds.", "10 V."],
+  [22, "CHORD|CC", KG.machine, "Plaits Chords: the CC the chord goes out on, for HARMONICS: 0–127 (20 at first).", "1 a notch."],
+  [25, "CTRL α|SENDER", KG.send, "What CTRL α sends: " + SENDERS + "; a machine's named controls first. Quicker turns go faster.", "1 a notch."],
+  [26, "CTRL β|SENDER", KG.send, "What CTRL β sends, the same.", "1 a notch."],
+  [27, "PITCH|CV", KG.jack, "Its pitch to a CV jack: off, CV 1–4. 1 V/oct, C1 at 0 V; mono: the lowest of a chord.", "0–10 V instead of 0–5 V."],
+  [28, "VELOCITY|CV", KG.jack, "Its velocity: off, CV 1–4, then CV 1–4 as a velocity gate (its velocity while its gate is high).", "0–10 V."],
+  [29, "CTRL α|CV", KG.jack, "CTRL α to a CV jack.", "0–10 V."],
+  [30, "CTRL β|CV", KG.jack, "CTRL β to a CV jack.", "0–10 V."],
+];
+const EDIT_FREE = [3, 4, 5, 9, 10, 11, 12, 23, 24, 31, 32];
+
+const MENU = [
+  ["SYNC", "auto: its own tempo, a MIDI Start takes over · internal: the clock in ignored · external: the clock in only, ▶ waits for it."],
+  ["CLOCK IN", "USB or DIN."],
+  ["CLOCK OUT", "off, USB, DIN A, DIN B, DIN A+B, all: 24 a quarter, Start at ▶ and Stop at ■; the pulses go on while stopped."],
+  ["PC IN", "off, USB, DIN: program change n recalls arrangement n + 1."],
+  ["PC OUT", "off, USB, DIN A, DIN B: an arrangement's program change goes out when it's recalled."],
+  ["PC CH", "The channel for both, 1–16."],
+  ["TRANSPOSE", "off, or a channel: a note on it moves every track that follows (EDIT 8) by its distance from C3, ±48. Not kept."],
+  ["TEMPO", "The project's tempo, 30–300 BPM, 1 a notch."],
+  ["SHUFFLE", "The project's: 50–75 %, the off 16ths late. A line's own wins (EDIT 2)."],
+  ["SCALE", "The project's scale; a line's own wins (EDIT 6)."],
+  ["ROOT", "The project's root; a line's own wins (EDIT 7)."],
+  ["RESET", "off, or every 1–64 steps: all tracks back to their start. When it's on, it's the seam."],
+  ["CHANGE", "Every 1–64 steps: the seam while RESET is off. Lines and arrangements change at the seam."],
+];
+
+const EVERYDAY = [
+  ["Tracks and lines", "16 tracks · 64 lines each", [
+    ["Names", "TR3 is track 3. T2-7 is line 7 under T2: hold T2, press key 7."],
+    ["Select a track", "Hold ZAQ/CTRL, press its key. While held, the keys show the tracks: the selected one white, the others blue unless their machine is off."],
+    ["Change its line", "Hold T1–T4, press the line's key: it starts at the seam. Again: at the next step. Stopped: at once. EXIT or the playing line's key cancels."],
+    ["Chain lines", "Edit mode: hold T, hold a line's key, press another; a key alone: no chain. Lines outside a chain play alone."],
+    ["Copy a line", "Hold T, STORE (takes the playing line), then a key: saved there too."],
+    ["To another track", "Take it as above; on the other track hold T, LD/LRN, a key."],
+    ["Clear a line", "Hold T, hold RESET, press its key."],
+    ["Pages", "◄ steps 1–32, ► 33–64; the page stays put while playing. Lit: the page shown; blinking: the one playing."]]],
+  ["Saving", "the Elektron way", [
+    ["Keeping work", "Nothing to press: edits are written 3 s after the last one, and a line when it leaves. All back after a power-off."],
+    ["Save a line", "STORE, then the playing line's key (it blinks)."],
+    ["Save the project", "Hold STORE 3 s, the screen counting down."],
+    ["Go back", "LD/LRN, the playing line's key: its saved version. Hold LD/LRN 3 s: the whole project; let go to cancel."],
+    ["Unsaved", "A * after its name; its key pulses; STORE lit."]]],
+  ["Arrangements", "INST · 64 in 4 banks", [
+    ["Recall", "Hold INST, its key: at the seam; again: the next step. INST + T: the bank. Its program change goes out; EXIT cancels."],
+    ["Store", "Hold INST, STORE, a key: each track's line, mute and chain; the tempo if an arrangement's own plays. INST, LD/LRN, key: as saved. INST + RESET + key: clear."],
+    ["As is", "Edit mode, hold INST: the keys are the tracks of the one recalled last, green set, dark left as they are; a key toggles."],
+    ["From a drum machine", "Program change n (PC IN) recalls arrangement n + 1; just after a seam it comes in at the next step, in position."],
+    ["Its tempo", "Its own or the project's: edit mode, INST held + knob 1 gives it one; knob 1's push alone: the project's again."]]],
+  ["Mixer and transport", "", [
+    ["Mute", "MIX, then the track's key: red muted, green with notes, white on each note. MIX or EXIT leaves."],
+    ["Quick mute", "Hold MIX, press the key. A muted track sends nothing."],
+    ["Play", "▶ / ■: every track from step 1. MIDI start, stop and clock from the clock in, by SYNC."],
+    ["Fill", "Hold EXIT: from the press, FILL steps play and not FILL ones rest, until you let go; EXIT lit."],
+    ["Line up", "RESET tapped: every track back to its start at the next seam; it blinks until then."]]],
+  ["Turning knobs", "on every lane", [
+    ["Look first", "A knob at rest 2 s shows its step for the first 300 ms of a turn; then each notch changes it."],
+    ["Pushed", "Push and turn: the fine step (semitones, ticks, 1 a notch, every count)."],
+    ["Pushed alone", "PITCH: a glide (an M303's slide). CTRL and CC lanes: a glide to the next step's value."],
+    ["Screen", "The value large for 2 s after a turn, the step and the rest of it below."],
+    ["Rings", "The lane in use. The playing step flips its last 3 LEDs; muted, skipped and out-of-loop steps are dark except while turned."]]],
+  ["Controller and remote", "", [
+    ["Controller", "Tap ZAQ/CTRL: knobs, pushes and keys send what Eye of Providence set. T1–T4 or SELECT: pages. EDIT held: fine; + push: resend. LD/LRN: the FH-2's values now."],
+    ["Remote panel", "A host on the BCR-32 ZAQ port (the MD/MM plug-in) takes keys, knobs, LEDs and screen; the tracks play on. INST SEL + EXIT: back."]]],
+];
+
+/* ---------------------------------------------------------------- the panel */
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+
+const RIGHT = [
+  ["ZAQ/CTRL", 652, 26, 96, 26, "#2f86cf"], ["T1", 652, 68, 44, 24, "#7a5fd0"], ["T2", 704, 68, 44, 24, "#7a5fd0"],
+  ["T3", 652, 98, 44, 24, "#7a5fd0"], ["T4", 704, 98, 44, 24, "#7a5fd0"],
+  ["EDIT", 652, 250, 44, 24, "#d6453c"], ["EXIT", 704, 250, 44, 24, "#d6453c"], ["STORE", 652, 284, 44, 24, "#d6453c"], ["LD/LRN", 704, 284, 44, 24, "#d6453c"],
+  ["◄", 652, 318, 44, 24, "#d6453c"], ["►", 704, 318, 44, 24, "#d6453c"], ["INST", 652, 352, 44, 24, "#d6453c"], ["MIX", 704, 352, 44, 24, "#d6453c"],
+  ["RESET", 652, 386, 44, 24, "#d6453c"], ["▶ / ■", 704, 386, 44, 24, "#d6453c"],
+];
+// a key: its face tinted by its colour, its bottom edge in it, dark text (it prints)
+const keyRect = (x, y, w, h, c) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="#ffffff" stroke="${c}" stroke-width="1.2"/>` +
+  `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="${c}" fill-opacity=".17"/>` +
+  `<rect x="${x + 3}" y="${y + h - 3.5}" width="${w - 6}" height="2.5" rx="1" fill="${c}"/>`;
+
+// keys: 16 of {n, c} or null; knobs: 32 of {t, c} or null (a number only); callouts: the overview's
+let svgN = 0;
+function panel({ keys, knobs, rightDim, callouts, aria }) {
+  const W = callouts ? 1060 : 772, kid = `knob${++svgN}`;    // one knob drawing per panel: All pages has many
+  let s = `<svg viewBox="0 0 ${W} 452" role="img" aria-label="${esc(aria)}">`;
+  s += `<defs><style>
+    .kt{font-family:"Saira Semi Condensed","Arial Narrow",sans-serif;font-weight:700;font-size:12.5px;letter-spacing:.5px;text-anchor:middle;dominant-baseline:central;fill:#111317}
+    .kn{font-family:"Saira Semi Condensed","Arial Narrow",sans-serif;font-weight:700;font-size:10.5px;fill:#2f3238;text-anchor:middle}
+    .kl{font-family:"Saira Semi Condensed","Arial Narrow",sans-serif;font-weight:700;font-size:10px;text-anchor:middle;dominant-baseline:central;letter-spacing:.3px;fill:#111317}
+    .rt{font-family:"Saira Semi Condensed","Arial Narrow",sans-serif;font-weight:700;font-size:11.5px;text-anchor:middle;dominant-baseline:central;letter-spacing:.4px;fill:#111317}
+    .pl{font-family:"Saira Semi Condensed","Arial Narrow",sans-serif;font-weight:700;font-size:11px;fill:#2f3238;letter-spacing:.8px}
+    .sc{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:11.5px;fill:#1d1f24}
+    .ch{font-family:"Saira Semi Condensed","Arial Narrow",sans-serif;font-weight:700;font-size:12.5px;fill:#1d1f24;letter-spacing:.5px;text-transform:uppercase}
+    .ct{font-family:"IBM Plex Sans","Helvetica Neue",Arial,sans-serif;font-size:12.2px;fill:#1d1f24}
+    .ld{stroke:#5d6168;stroke-width:1;fill:none}
+  </style>
+  <g id="${kid}" fill="none"><path d="M -17.7 17.7 A 25 25 0 1 1 17.7 17.7" stroke="#aaa69b" stroke-width="4" stroke-dasharray="2.6 2.6"/><circle r="15" fill="#ffffff" stroke="#5d6168" stroke-width="1.3"/><line x1="0" y1="-5" x2="0" y2="-13" stroke="#1d1f24" stroke-width="2" stroke-linecap="round"/></g></defs>`;
+  s += `<rect x="6" y="6" width="760" height="440" rx="16" fill="#ebe9e3" stroke="#8f8b80" stroke-width="1.5"/>`;
+  for (let i = 0; i < 16; i++) {
+    const row = i < 8 ? 0 : 1, x = (row ? 40 : 76) + 72 * (i % 8), y = row ? 60 : 26, k = keys[i];
+    if (k) {
+      s += `<g class="key" data-key="${i + 1}" tabindex="0" role="button" aria-label="Key ${i + 1}: ${esc(k.n)}">${keyRect(x, y, 64, 26, k.c)}` +
+        `<text class="kt" x="${x + 32}" y="${y + 12}">${esc(k.n)}</text></g>`;
+    } else {
+      s += `<rect x="${x}" y="${y}" width="64" height="26" rx="4" fill="none" stroke="#8f8b80" stroke-dasharray="3 3"/><text class="kt" x="${x + 32}" y="${y + 13}" style="fill:#6f736b">–</text>`;
+    }
+  }
+  s += `<text class="kn" x="108" y="21">1</text><text class="kn" x="612" y="21">8</text><text class="kn" x="72" y="98">9</text><text class="kn" x="576" y="98">16</text>`;
+  for (let i = 0; i < 32; i++) {
+    const r = Math.floor(i / 8), cx = 84 - 10 * r + 72 * (i % 8), cy = 136 + 70 * r, kb = knobs && knobs[i];
+    s += `<use href="#${kid}" x="${cx}" y="${cy}"/>`;
+    s += `<text class="kn" x="${cx + 27}" y="${cy - 20}">${i + 1}</text>`;
+    if (kb) {
+      // its name under it, a line or two
+      const lines = kb.t.split("|"), w = Math.max(...lines.map((l) => l.length)) * 5.8 + 10, h = lines.length > 1 ? 24 : 15, y0 = cy + 18;     // clear of the ring below
+      s += `<rect x="${cx - w / 2}" y="${y0}" width="${w}" height="${h}" rx="3" fill="#ffffff" stroke="${kb.c}"/>` +
+        `<rect x="${cx - w / 2}" y="${y0}" width="${w}" height="${h}" rx="3" fill="${kb.c}" fill-opacity=".2"/>` +
+        lines.map((l, j) => `<text class="kl" x="${cx}" y="${y0 + 7.5 + 10 * j}">${esc(l)}</text>`).join("");
+    }
+  }
+  s += `<text class="pl" x="40" y="414">${esc(knobs ? "EDIT TAPPED: THE KNOBS SET THE SELECTED TRACK, ITS LINE AND THE JACKS" : "KNOBS 1–32 = STEPS 1–32 (◄) OR 33–64 (►) OF THE LANE ON THE KEY PRESSED LAST")}</text>`;
+  s += `<text class="pl" x="40" y="431">${esc(knobs ? "A NUMBER ONLY: NOTHING THERE YET · EDIT AGAIN OR EXIT LEAVES" : "PUSHED AND TURNED: THE FINE STEP · PUSHED ALONE: A GLIDE WHERE THERE IS ONE")}</text>`;
+  s += `<g>`;
+  for (const [t, x, y, w, h, c0] of RIGHT) {
+    const c = rightDim ? "#8f8b80" : c0;
+    s += `${keyRect(x, y, w, h, c)}<text class="rt" x="${x + w / 2}" y="${y + h / 2 - 1}"${t === "RESET" || t === "LD/LRN" ? ' style="font-size:10.5px"' : ""}>${esc(t)}</text>`;
+  }
+  s += `<rect x="652" y="134" width="96" height="44" rx="3" fill="#ffffff" stroke="#5d6168" stroke-width="1.3"/><text class="sc" x="660" y="152">TR3 T2-7*</text><text class="sc" x="660" y="168" style="font-size:10px;fill:#2f3238">next T2-5 in 5</text>`;
+  s += `<circle cx="700" cy="208" r="17" fill="#ffffff" stroke="#5d6168" stroke-width="1.3"/><line x1="700" y1="203" x2="700" y2="194" stroke="#1d1f24" stroke-width="2" stroke-linecap="round"/><text class="kn" x="700" y="238">SELECT</text></g>`;
+  if (callouts) {
+    const co = [
+      [39, null, "ZAQ/CTRL", ["held + key 1–16: select a track", "tap: the controller ↔ the sequencer"], 36, 0],
+      [95, null, "T1–T4 · lines", ["held + key: that line at the seam", "+ STORE, key: copy · + RESET, key: clear"], 88, 0],
+      [156, null, "Screen", ["track TR3 · line T2-7 · * unsaved", "a turn: the value large for 2 s"], 149, 0],
+      [208, 717, "SELECT", ["the menu · DIV, DIR · a CC lane's sender", "else the info: machine, tempo, out"], 204, 0],
+      [262, null, "EDIT · EXIT", ["EDIT tap: edit mode · held 3 s: the menu", "EXIT: back, cancels · held: FILL"], 244, 0],
+      [296, null, "STORE · LD/LRN", ["tap, the playing line's key: save · reload", "held 3 s: the project"], 291, 0],
+      [330, null, "◄ ►", ["steps 1–32 · 33–64"], 340, 342],
+      [364, null, "INST · MIX", ["INST + key: an arrangement · MIX: mutes"], 376, 378],
+      [398, null, "RESET · ▶ / ■", ["RESET: every track to its start at the seam", "▶ / ■ play, stop"], 414, 412],
+    ];
+    for (const [y, x0, h, lines, ty, to] of co) {
+      s += `<path class="ld" d="M ${x0 || 748} ${y} H ${to ? `760 V ${to} H 778` : "778"}"/>`;
+      s += `<text class="ch" x="784" y="${ty}">${esc(h)}</text>`;
+      lines.forEach((l, j) => { s += `<text class="ct" x="784" y="${ty + 15 + 14 * j}">${esc(l)}</text>`; });
+    }
+  }
+  return s + "</svg>";
+}
+
+/* ---------------------------------------------------------------- the pages */
+
+const PAGES = [
+  ["Start", [["overview", "Overview"], ["all", "All pages"]]],
+  ["Machines", MACHINES.map((m) => [m.id, m.name])],
+  ["Settings", [["edit", "Edit mode"], ["menu", "Project menu"], ["everyday", "Everyday keys"]]],
+];
+const PAGE_IDS = PAGES.flatMap(([, ps]) => ps.map(([id]) => id));
+
+const cell = (h, v, note) => {
+  const t = (v || "") + (note ? `<span class="note">${esc(note)}</span>` : "");
+  return t ? `<div data-h="${h}">${v ? esc(v) : ""}${note ? `<span class="note">${esc(note)}</span>` : ""}</div>` : `<div data-h="${h}" class="empty"><span class="none">–</span></div>`;
+};
+
+function laneRow(pid, lane, note) {
+  const own = lane.note || "";
+  const all = [own, note].filter(Boolean).join(" ");
+  return `<div class="lr${lane.same ? " same" : ""}" id="${pid}-k${lane.k}">
+    <div class="kc"><span class="chip" style="--c:${lane.c}">${esc(lane.n)}</span><small>key ${lane.k}${lane.printed ? ` · ${esc(lane.printed)}` : ""}</small></div>
+    ${cell("Turn", lane.turn, all)}${cell("Pushed and turned", lane.pushed)}${cell("Pushed alone", lane.push)}${cell("Ring", lane.ring)}</div>`;
+}
+
+const rowsHead = `<div class="rh"><span>Key</span><span>Turn</span><span>Pushed and turned</span><span>Pushed alone</span><span>Ring</span></div>`;
+for (const l of Object.values(SHARED)) l.same = true;
+
+function machinePage(m) {
+  const lanes = m.keys.filter(Boolean);
+  const ownFirst = [...lanes.filter((l) => !l.same), ...lanes.filter((l) => l.same)];
+  const editRows = m.edit.map(([k, t]) => `<dt><span class="chip k">${k}</span></dt><dd>${esc(t)}</dd>`).join("");
+  return `<article class="sheet" data-page="${m.id}">
+    <div class="head"><div><h2>${esc(m.name)}</h2><p>${esc(m.lead)}</p></div>
+      <div class="modes" title="EDIT knob 13, MODE">${MODE_ORDER.map((x) => `<span class="${x === m.mode ? "on" : ""}">${esc(x)}</span>`).join("")}</div></div>
+    <figure><div class="draw">${panel({ keys: m.keys, rightDim: true, aria: `The BCR32's keys 1–16 as the lanes of the ${m.name} machine` })}</div>
+      <figcaption class="tip">Press a key to pick its lane; the knobs then set its steps. Click a key here to find its row.</figcaption></figure>
+    <section><h3>The lanes <small class="legend"><span><i style="background:var(--paper)"></i>this machine's own</span><span><i style="background:var(--same)"></i>the same on every machine</span></small></h3>
+      <div class="rows">${rowsHead}${ownFirst.map((l) => laneRow(m.id, l, m.notes[l.k])).join("")}</div></section>
+    <div class="cols">
+      <section><h3>What it sends</h3><ul class="facts">${m.sends.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></section>
+      <section><h3>Edit mode on this machine <small><a href="#edit">all the knobs</a></small></h3><dl class="kv">${editRows}</dl></section>
+    </div></article>`;
+}
+
+function overviewPage() {
+  const generic = MACHINES.find((m) => m.id === "generic");
+  const cards = MACHINES.map((m) => `<a class="card" href="#${m.id}"><b>${esc(m.name)}</b><span>${esc(m.short)}</span></a>`).join("") +
+    `<div class="card off"><b>Off</b><span>Sends nothing, no notes and no CTRL; keeps its line and machine underneath.</span><em>EDIT 13, first</em></div>`;
+  const shared = Object.values(SHARED).map((l) => laneRow("overview", l, "")).join("") +
+    [CTRL(6), CTRL(7)].map((l) => laneRow("overview", Object.assign({}, l, { same: true }), "On every note machine; the CC machine's CC 1 and 2.")).join("");
+  return `<article class="sheet" data-page="overview">
+    <div class="head"><div><h2>The BCR32 with Rotary Club</h2><p>Sixteen tracks, each playing one machine. Keys 1–16 pick a lane, the 32 knobs set its steps. What a lane does depends on the machine: each has its own page.</p></div></div>
+    <figure><div class="draw">${panel({ keys: generic.keys, callouts: true, aria: "The BCR32's panel: the lane keys, the knobs as steps, and the keys on the right" })}</div>
+      <figcaption>The lane keys as on a Generic track. The keys on the right work the same on every machine.</figcaption></figure>
+    <section><h3>Machines <small>EDIT, knob 13</small></h3><div class="cards">${cards}</div></section>
+    <section><h3>Lanes on every machine <small class="legend"><span><i style="background:var(--same)"></i>the same on every machine</span></small></h3>
+      <div class="rows">${rowsHead}${shared}</div></section>
+  </article>`;
+}
+
+function editPage() {
+  const knobs = new Array(32).fill(null);
+  for (const [k, t, c] of EDIT) knobs[k - 1] = { t, c };
+  const rows = EDIT.map(([k, t, c, what, pushed]) => `<div class="tr" id="edit-k${k}"><div><span class="chip k">${k}</span></div><div class="nm" style="color:var(--ink)"><span class="chip" style="--c:${c}">${esc(t.replace("|", " "))}</span></div><div>${esc(what)}</div><div>${pushed ? "Pushed: " + esc(pushed) : '<span class="none" style="color:var(--ink-3)">–</span>'}</div></div>`).join("");
+  return `<article class="sheet" data-page="edit">
+    <div class="head"><div><h2>Edit mode</h2><p>Tap EDIT: the knobs set the selected track, its line and the jacks, as printed above them. The lane keys rest. EDIT again or EXIT leaves. The first notch of a turn only shows the setting; the screen names it and its value.</p></div></div>
+    <figure><div class="draw">${panel({ keys: new Array(16).fill(null), knobs, rightDim: true, aria: "The BCR32's 32 knobs in edit mode" })}</div>
+      <figcaption><span class="legend"><span><i style="background:${KG.line}"></i>tempo and the line</span><span><i style="background:${KG.track}"></i>the track</span><span><i style="background:${KG.machine}"></i>a machine's own</span><span><i style="background:${KG.send}"></i>CTRL senders</span><span><i style="background:${KG.jack}"></i>the jacks</span></span></figcaption></figure>
+    <section><h3>The knobs <small>knobs ${EDIT_FREE.join(", ")}: nothing yet</small></h3>
+      <div class="table"><div class="tr th"><span>Knob</span><span>Name</span><span>What</span><span>Pushed and turned</span></div>${rows}</div></section>
+    <div class="cols">
+      <section><h3>Also in edit mode</h3><dl class="kv">
+        <dt>Chains</dt><dd>Hold T, hold a line's key, press another: a chain; a key alone: no chain.</dd>
+        <dt>INST held</dt><dd>The keys are the tracks of the arrangement recalled last: green it sets them, dark left as they are; a key toggles. INST + knob 1: its own tempo.</dd>
+        <dt>Jacks</dt><dd>A jack another track had moves over; the screen says so (PITCH was TR3). A turn that only passes a jack gives it back.</dd></dl></section>
+      <section><h3>Per machine</h3><dl class="kv">${MACHINES.map((m) => `<dt><a href="#${m.id}">${esc(m.name)}</a></dt><dd>${esc(m.edit.map(([k]) => k).join(", "))}</dd>`).join("")}</dl></section>
+    </div></article>`;
+}
+
+function menuPage() {
+  const rows = MENU.map(([n, t]) => `<div class="tr" id="menu-${n.toLowerCase().replace(/\s+/g, "-")}"><div class="nm">${esc(n)}</div><div>${esc(t)}</div></div>`).join("");
+  return `<article class="sheet" data-page="menu">
+    <div class="head"><div><h2>Project menu</h2><p>Hold EDIT 3 s; the screen counts down. Turn SELECT to pick an item, push to edit it, turn to change it, push or EXIT when done. EXIT or EDIT leaves.</p></div></div>
+    <section class="menu"><h3>Items <small>in SELECT's order</small></h3><div class="table">${rows}</div></section>
+    <section><h3>Where else <small>four places a setting can live</small></h3><dl class="kv">
+      <dt>The project</dt><dd>This menu: one for all tracks.</dd>
+      <dt>An arrangement</dt><dd>Its own tempo or the project's (INST, edit mode knob 1).</dd>
+      <dt>A track</dt><dd>Edit mode: machine, output, channel, senders, jacks; whichever line plays.</dd>
+      <dt>A line</dt><dd>Edit mode knobs 2, 6, 7: its shuffle, scale, root; they go with it when copied.</dd></dl></section>
+  </article>`;
+}
+
+function everydayPage() {
+  const secs = EVERYDAY.map(([h, sub, rows], i) => `<section><h3>${esc(h)} <small>${esc(sub)}</small></h3><dl class="kv">${rows.map(([dt, dd], j) => `<dt class="r" id="ev-${i}-${j}">${esc(dt)}</dt><dd>${esc(dd)}</dd>`).join("")}</dl></section>`).join("");
+  return `<article class="sheet" data-page="everyday">
+    <div class="head"><div><h2>Everyday keys</h2><p>Tracks, lines, saving, arrangements, the mixer: the same whatever machine a track plays.</p></div></div>
+    <div class="cols">${secs}</div></article>`;
+}
+
+/* ---------------------------------------------------------------- search */
+
+const INDEX = [];
+for (const m of MACHINES) {
+  for (const l of m.keys.filter(Boolean)) {
+    if (l.same) continue;
+    INDEX.push({ page: m.id, row: `${m.id}-k${l.k}`, where: `${m.name} · key ${l.k}`, title: l.n, text: [l.turn, l.pushed && "Pushed: " + l.pushed, l.push && "Pushed alone: " + l.push, l.note, m.notes[l.k]].filter(Boolean).join(" ") });
+  }
+  INDEX.push({ page: m.id, row: null, where: m.name, title: "What it sends", text: m.lead + " " + m.sends.join(" ") });
+}
+for (const l of Object.values(SHARED)) INDEX.push({ page: "overview", row: `overview-k${l.k}`, where: `Every machine · key ${l.k}`, title: l.n, text: [l.turn, l.pushed && "Pushed: " + l.pushed, l.printed].filter(Boolean).join(" ") });
+for (const l of [CTRL(6), CTRL(7)]) INDEX.push({ page: "overview", row: `overview-k${l.k}`, where: `Every note machine · key ${l.k}`, title: l.n, text: [l.turn, "Pushed alone: " + l.push, l.note].join(" ") });
+for (const [k, t, , what, pushed] of EDIT) INDEX.push({ page: "edit", row: `edit-k${k}`, where: `Edit mode · knob ${k}`, title: t.replace("|", " "), text: what + (pushed ? " Pushed: " + pushed : "") });
+for (const [n, t] of MENU) INDEX.push({ page: "menu", row: `menu-${n.toLowerCase().replace(/\s+/g, "-")}`, where: "Project menu", title: n, text: t });
+EVERYDAY.forEach(([h, , rows], i) => rows.forEach(([dt, dd], j) => INDEX.push({ page: "everyday", row: `ev-${i}-${j}`, where: h, title: dt, text: dd })));
+
+const results = document.getElementById("results");
+const q = document.getElementById("q");
+const mark = (s, words) => {
+  let h = esc(s);
+  for (const w of words) h = h.replace(new RegExp(`(${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi"), "<mark>$1</mark>");
+  return h;
+};
+function search() {
+  const words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean).map((w) => esc(w));
+  if (!words.length) { results.hidden = true; document.getElementById("page").hidden = false; return; }
+  const hits = INDEX.map((e) => {
+    const hay = `${e.title} ${e.where} ${e.text}`.toLowerCase();
+    if (!words.every((w) => hay.includes(w))) return null;
+    const score = words.reduce((a, w) => a + (e.title.toLowerCase().includes(w) ? 3 : 0) + (e.where.toLowerCase().includes(w) ? 1 : 0), 0);
+    return { e, score };
+  }).filter(Boolean).sort((a, b) => b.score - a.score).slice(0, 40);
+  results.innerHTML = hits.length
+    ? `<p>${hits.length} found</p>` + hits.map(({ e }, i) => `<button type="button" data-i="${INDEX.indexOf(e)}"><span class="where">${esc(e.where)}</span><span class="what"><b>${mark(e.title, words)}</b> <span>${mark(e.text.length > 220 ? e.text.slice(0, 217) + "…" : e.text, words)}</span></span></button>`).join("")
+    : `<p>Nothing for “${esc(q.value.trim())}”. Try another word: a lane, a key, a knob number.</p>`;
+  results.hidden = false;
+  document.getElementById("page").hidden = true;
+}
+q.addEventListener("input", search);
+q.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { q.value = ""; search(); } if (ev.key === "Enter") results.querySelector("button")?.click(); });
+results.addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-i]");
+  if (!b) return;
+  const e = INDEX[+b.dataset.i];
+  q.value = "";
+  search();
+  go(e.page, e.row);
+});
+
+/* ---------------------------------------------------------------- routing */
+
+const nav = document.getElementById("nav");
+nav.innerHTML = PAGES.map(([g, ps]) => `<div class="grp"><b>${g}</b>${ps.map(([id, t]) => `<a href="#${id}" data-p="${id}">${esc(t)}</a>`).join("")}</div>`).join("");
+let pendingRow = null;
+
+function render() {
+  const id = PAGE_IDS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
+  const m = MACHINES.find((x) => x.id === id);
+  const main = document.getElementById("page");
+  main.innerHTML = m ? machinePage(m) : id === "edit" ? editPage() : id === "menu" ? menuPage() : id === "everyday" ? everydayPage()
+    : id === "all" ? `<p class="printnote">Every page, one after another: print this view from your browser for the whole handbook, a page each.</p>` +
+      [overviewPage(), ...MACHINES.map(machinePage), editPage(), menuPage(), everydayPage()].join("") : overviewPage();
+  nav.querySelectorAll("a").forEach((a) => a.classList.toggle("on", a.dataset.p === id));
+  nav.querySelector("a.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  main.querySelectorAll("svg .key").forEach((g) => {
+    // a key: its row on its sheet; on the overview, a lane of its own on the Generic page
+    const pg = g.closest("article")?.dataset.page || id;
+    const find = () => flash(`${pg}-k${g.dataset.key}`) ||
+      (pg === "overview" && (id === "all" ? flash(`generic-k${g.dataset.key}`) : go("generic", `generic-k${g.dataset.key}`)));
+    g.addEventListener("click", find);
+    g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); find(); } });
+  });
+  if (pendingRow) { const r = pendingRow; pendingRow = null; requestAnimationFrame(() => flash(r)); }
+  else window.scrollTo(0, 0);
+}
+function flash(rowId) {
+  const el = document.getElementById(rowId);
+  if (!el) return false;
+  el.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  const lit = el.tagName === "DT" ? [el, el.nextElementSibling] : [el];
+  for (const x of lit) { x.classList.remove("flash"); void x.offsetWidth; x.classList.add("flash"); }
+  return true;
+}
+function go(page, row) {
+  pendingRow = row;
+  if (location.hash.slice(1) === page) render();
+  else location.hash = page;
+}
+window.addEventListener("hashchange", render);
+render();
+</script>

@@ -432,3 +432,7 @@ body.seqmode #inspector, body.seqmode .ctlonly { display: none; }
 .sq-editbar b { font: 600 12px var(--mono); }
 .sq-editbar .pair { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .sq-editbar select { max-width: 160px; }
+
+/* the handbook, linked from the header */
+.brand a.handbook { margin-left: 10px; font-size: 12px; font-weight: 500; color: var(--muted); text-decoration: none; border-bottom: 1px dotted currentColor; }
+.brand a.handbook:hover { color: var(--accent); }
