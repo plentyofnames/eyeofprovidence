@@ -11,7 +11,8 @@ import { History } from '../js/history.js';
 import { demoImage, fakeNightShiftEc4, demoSequencer } from '../js/demo.js';
 import * as Q from '../js/seq.js';
 import * as O from '../js/seqops.js';
-import { SeqStore, Region } from '../js/seqstore.js';
+import { SeqStore, Region, REMAKE } from '../js/seqstore.js';
+import * as F from '../js/projfile.js';
 import { SeqUnit, freshProject, freshArrs } from '../js/seqmock.js';
 import * as I from '../js/import.js';
 import * as B from '../js/bulk.js';
@@ -1792,6 +1793,153 @@ test('the BCR32\'s CTRL port is picked over its ZAQ port (the remote panel\'s, 0
   eq(portPairs(acc, EC4_NAME)[0].name, 'Faderfox EC4', 'the EC4 still first for the EC4');
   const one = { inputs: new Map([['Behringer BCR-32', port('Behringer BCR-32')]]), outputs: new Map([['Behringer BCR-32', port('Behringer BCR-32')]]) };
   eq(portPairs(one, BCR32_NAME)[0].name, 'Behringer BCR-32', 'a Mac that shows one port: that one');
+});
+
+// ---------------------------------------------------------------- 0.48: projects
+
+test('0.48: the project\'s line bitmap and unsaved byte; a line emptied by byte 0; SAVE', async () => {
+  const fw = [0, 48];
+  const mock = new MockBcr32(demoImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
+  const dev = connect(mock);
+  const proj = await dev.readRange(4, 0, Q.PROJ_SIZE);
+  eq(json(Q.heldLines(proj)), json([0, 1, 2, 64, 65, 128, 192, 256]), 'the lines held, from the bitmap');
+  eq(proj[Q.P.UNSAVED], 1, 'T1-2 of track 1 unsaved');
+  await dev.write(Q.lineAddr(6, 3), Uint8Array.of(0), 6);
+  eq(mock.seq.lines.has(Q.lineIndex(6, 3)), false, 'an empty line emptied: status 0, nothing');
+  await dev.write(Q.lineAddr(1, 1), Uint8Array.of(0, 9, 9), 6);
+  eq(mock.seq.lines.has(Q.lineIndex(1, 1)), false, 'T1-2 of track 2 emptied, the rest of the WRITE with it');
+  eq(Q.heldLines(await dev.readRange(4, 0, Q.PROJ_SIZE)).includes(65), false, 'out of the bitmap');
+  await dev.save();
+  eq((await dev.read(Q.P.UNSAVED, 1, 4))[0], 0, 'saved: nothing unsaved');
+  eq(mock.seq.saves, 1, 'one save');
+  mock.seq.saveError = 4;
+  const e = await throws(() => dev.save(), /stored/, 'a flash error');
+  eq(e.code, P.ERR_STORE, 'ERR_STORE');
+  const old = new MockBcr32(demoImage(), { fw: [0, 47], speed: 'fast', seq: demoSequencer([0, 47]) });
+  const d47 = connect(old);
+  await throws(() => d47.save(), /unknown command/, '0.47 has no SAVE');
+  eq((await d47.read(Q.P.HELD, 8, 4)).every((b) => b === 0xFF), true, '0.47: the bitmap reads FF');
+});
+
+test('project file: what the editor holds, written and read back the same; a line kept to its last lane', async () => {
+  const fw = [0, 48];
+  const mock = new MockBcr32(demoImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
+  const dev = connect(mock);
+  const st = new SeqStore();
+  st.connected(fw);
+  let steps = 0;
+  await st.readEverything(dev, { step: () => steps++ });
+  eq(steps, 8, 'the 8 lines held, read whole');
+  const seq = st.projectData();
+  eq(seq.lines.size, 8, '8 lines in it');
+  const pages = demoImage();
+  const text = F.encode({ name: 'Acid Night', fw, pages, seq, saved: new Date('2026-12-02T20:00:00Z') });
+  const p = F.decode(text);
+  eq(p.name, 'Acid Night', 'name');
+  eq(json(p.fw), json([0, 48]), 'firmware');
+  eqBytes(p.pages, pages, 'pages');
+  eqBytes(p.seq.project, seq.project, 'project');
+  eqBytes(p.seq.arrangements, seq.arrangements, 'arrangements');
+  for (const [i, l] of seq.lines) eqBytes(p.seq.lines.get(i).subarray(0, Q.LANES_END), l.subarray(0, Q.LANES_END), `line ${i}`);
+  eq(F.trimLine(seq.lines.get(0)).length, Q.LANES_AT + 15 * Q.LANE_SIZE, 'a note line: 15 lanes');
+  eq(F.trimLine(seq.lines.get(256)).length, Q.LANES_AT + 12 * Q.LANE_SIZE, 'a CC line: 12');
+  eq(F.summary(p), 'pages · 5 tracks · 8 lines · 3 arrangements', 'summary');
+  eq(F.fileName('Acid: Night/2 '), 'Acid Night2.rcproj', 'a file name');
+  await throws(() => F.decode('{"rotaryClub":"project","version":2}'), /newer/, 'a newer version');
+  await throws(() => F.decode('{"rotaryClub":"project","version":1}'), /empty/, 'nothing in it');
+  await throws(() => F.decode('[1]'), /not a Rotary Club/, 'not ours');
+  const o = JSON.parse(text);
+  o.sequencer.lines['9999'] = o.sequencer.lines['0'];
+  await throws(() => F.decode(JSON.stringify(o)), /no such line/, 'a line out of range');
+  const pagesOnly = F.decode(F.encode({ name: 'x', pages }));
+  eq(pagesOnly.seq, null, 'pages only');
+});
+
+// A unit holding another project: every track off but track 1 (a Generic, a line T1-1 of the zaq
+// engine where the file's M303 has one), a line on track 7, arrangement 6 used
+function otherUnit(fw) {
+  const p = freshProject();
+  Q.setTrack(p, 0, 'machine', Q.M.GENERIC);
+  Q.setTrack(p, 6, 'machine', Q.M.GENERIC);
+  const lines = new Map([
+    [Q.lineIndex(0, 0), Q.makeLine({ engine: 1, length: 8 }, [[Q.LANE.PITCH, [40, 41, 42]]])],
+    [Q.lineIndex(6, 5), Q.makeLine({ engine: 1 }, [[Q.LANE.MUTE, [1, 1]]])],
+  ]);
+  const arrs = freshArrs();
+  Q.setArr(arrs, 5, 'used', 1);
+  Q.setArr(arrs, 5, 'set', 1);
+  return new SeqUnit({ fw, proj: p, arrs, lines });
+}
+
+test('0.48: a project from a file sent to a unit holding another: lines made, made again, emptied; then SAVE; undone, nothing to send', async () => {
+  const fw = [0, 48];
+  const src = new MockBcr32(demoImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
+  const a = new SeqStore();
+  a.connected(fw);
+  await a.readEverything(connect(src));
+  const file = F.decode(F.encode({ name: 'demo', fw, seq: a.projectData() }));
+
+  const mock = new MockBcr32(M.blankImage(), { fw, speed: 'fast', seq: otherUnit(fw) });
+  const dev = connect(mock);
+  const st = new SeqStore();
+  st.connected(fw);
+  await st.readEverything(dev);
+  eq(json([...st.lines.keys()].sort((x, y) => x - y)), json([0, 389]), 'the unit\'s two lines read');
+  const hist = new History(M.blankImage(), { regions: () => st.regions() });
+  st.prepareProject(file.seq);
+  hist.record(() => st.applyProject(file.seq));
+  eq(st.peek(0, 0).img[REMAKE], 0, 'T1-1 of track 1: made again as an M303 line');
+  eq(st.peek(6, 5).img[Q.L.HAS], 0, 'track 7\'s line emptied');
+  eq(st.summary(), 'project, 6 tracks, 9 lines, 4 arrangements', 'what goes: track 7 off, its line emptied');
+  hist.undo();
+  eq(st.chunks().length, 0, 'undone: nothing to send');
+  hist.redo();
+  const res = await st.send(dev);
+  eq(json(res.refused), '[]', 'nothing refused');
+  eq(json(res.notTaken), '[]', 'all taken (a line made again is no "not taken")');
+  eq(st.chunks().length, 0, 'all sent');
+  const u = mock.seq;
+  eq(json([...u.lines.keys()].sort((x, y) => x - y)), json([...file.seq.lines.keys()].sort((x, y) => x - y)), 'the unit holds the file\'s lines, no others');
+  for (const [i, l] of file.seq.lines) {
+    const b = u.lineBytes(i);
+    eq(b[Q.L.ENGINE], l[Q.L.ENGINE], `line ${i}: its engine`);
+    eqBytes(b.subarray(Q.L.LENGTH, Q.L.LANES), l.subarray(Q.L.LENGTH, Q.L.LANES), `line ${i}: settings`);
+    eqBytes(b.subarray(Q.LANES_AT, Q.LANES_END), l.subarray(Q.LANES_AT, Q.LANES_END), `line ${i}: steps`);
+  }
+  for (let off = 0; off < Q.PROJ_SIZE; off++) {
+    const f = Q.fieldAt(4, off);
+    if (f.kind === 'rw') eq(u.proj[off], file.seq.project[off], `project ${f.name || off}`);
+  }
+  eqBytes(u.arrs, file.seq.arrangements, 'arrangements');
+  eq(u.anyUnsaved(), true, 'sent: not saved yet');
+  await dev.save();
+  eq(u.anyUnsaved(), false, 'SAVE: saved');
+  // read again: what the file holds, nothing to send
+  await st.readEverything(dev);
+  eq(st.dirtyBytes(), 0, 'read again: the same');
+});
+
+test('0.48: a line emptied here, sent, undone: made again with its steps', async () => {
+  const fw = [0, 48];
+  const mock = new MockBcr32(demoImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
+  const dev = connect(mock);
+  const st = new SeqStore();
+  st.connected(fw);
+  await st.readAll(dev);
+  await st.readLine(dev, 1, 0, true);
+  const was = Uint8Array.from(mock.seq.lineBytes(64));
+  const hist = new History(M.blankImage(), { regions: () => st.regions() });
+  hist.record(() => st.clearLine(1, 0));
+  eq(json(st.chunks().map((c) => [c.addr, json([...c.data])])), json([[Q.lineAddr(1, 0), '[0]']]), 'byte 0 alone');
+  await st.send(dev);
+  eq(mock.seq.lines.has(64), false, 'emptied on the unit');
+  eq(st.chunks().length, 0, 'nothing more');
+  hist.undo();
+  await st.send(dev);
+  const now = mock.seq.lineBytes(64);
+  eqBytes(now.subarray(Q.L.LENGTH, Q.L.LANES), was.subarray(Q.L.LENGTH, Q.L.LANES), 'its settings back');
+  eqBytes(now.subarray(Q.LANES_AT, Q.LANES_END), was.subarray(Q.LANES_AT, Q.LANES_END), 'its steps back');
+  await throws(() => new SeqStore().readEverything(dev), /0\.48/, 'no firmware known: refused');
 });
 
 // load(path) returns a file's bytes, or null (for optional local files; none needed now).

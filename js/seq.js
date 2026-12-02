@@ -34,7 +34,7 @@ export const LANES_END = LANES_AT + MAX_LANES * LANE_SIZE; // 0x7C0: FF after
 export const SIZE = { 4: PROJ_SIZE, 5: ARRS_SIZE, 6: TRACKS * LINES * LINE_SIZE };
 export const NONE = 0xFF;
 
-export const P = { TEMPO: 0x10, SHUFFLE: 0x12, SYNC: 0x13, CLOCK_IN: 0x14, PC_IN: 0x15, PC_OUT: 0x16, PC_CH: 0x17, SCALE: 0x18, ROOT: 0x1A, RESET: 0x1B, CHANGE: 0x1C, ARR_LAST: 0x1D, TEMPO_NOW: 0x1E, LEVELS: 0x20, CLOCK_OUT: 0x21, TRANSPOSE_CH: 0x22, TRANSPOSE: 0x23, JACKS: 0x30 };
+export const P = { TEMPO: 0x10, SHUFFLE: 0x12, SYNC: 0x13, CLOCK_IN: 0x14, PC_IN: 0x15, PC_OUT: 0x16, PC_CH: 0x17, SCALE: 0x18, ROOT: 0x1A, RESET: 0x1B, CHANGE: 0x1C, ARR_LAST: 0x1D, TEMPO_NOW: 0x1E, LEVELS: 0x20, CLOCK_OUT: 0x21, TRANSPOSE_CH: 0x22, TRANSPOSE: 0x23, UNSAVED: 0x24, JACKS: 0x30, HELD: 0x40 };
 export const T = { MACHINE: 0, CHANNEL: 1, OUTPUT: 2, A_TYPE: 3, A_CC: 4, B_TYPE: 5, B_CC: 6, MUTED: 7, CHORD_CC: 8, CHORD_TRIM: 9, TIMBRE_CC: 10, TIMBRE_TRIM: 11, WINDOW: 12, PLAYING: 13, CHAIN: 14, FOLLOWS: 16, CC_SENDERS: 17 };
 export const A = { USED: 0, OWN_TEMPO: 1, TEMPO: 2, SET: 4, MUTES: 6, LINE: 8, CHAIN_LO: 24, CHAIN_HI: 40 };
 export const L = { HAS: 0, UNSAVED: 1, ENGINE: 2, LENGTH: 3, START: 4, OFFSET: 5, STEP: 6, DIRECTION: 7, SHUFFLE: 8, ROOT: 9, SCALE: 10, LANES: 12, FILLED: 13, IDS: 0x10 };
@@ -85,6 +85,8 @@ const PROJ_TABLE = table(TRACK_AT, [
   [P.ARR_LAST, 1, 'ro'], [P.TEMPO_NOW, 2, 'ro'], [P.LEVELS, 1, 'rw', 'levels', { bits: true }],
   [P.CLOCK_OUT, 1, 'rw', 'clock out', { since: 40 }], [P.TRANSPOSE_CH, 1, 'rw', 'transpose', { since: 40 }], [P.TRANSPOSE, 1, 'ro', '', { since: 40 }],
   ...Array.from({ length: 8 }, (_, j) => [jackAddr(j), 2, 'rw', JACK_NAMES[j]]), // a jack's track and kind go together
+  [P.UNSAVED, 1, 'ro', '', { since: 48 }], // 0.48: a line or an arrangement not saved
+  ...Array.from({ length: TRACKS * 8 }, (_, k) => [P.HELD + k, 1, 'ro', '', { since: 48 }]), // 0.48: the lines holding something
 ]);
 const TRACK_TABLE = table(TRACK_SIZE, [
   [T.MACHINE, 1, 'rw', 'machine'], [T.CHANNEL, 1, 'rw', 'channel'], [T.OUTPUT, 1, 'rw', 'output'],
@@ -344,6 +346,15 @@ export function readProject(b) {
     clockOut: b[P.CLOCK_OUT], transposeCh: b[P.TRANSPOSE_CH], transpose: s8(b[P.TRANSPOSE]),
     jacks: Array.from({ length: 8 }, (_, j) => readJack(b, j)),
   };
+}
+// 0.48: the lines that hold something, from the project's bitmap (8 bytes a track, line n bit n % 8
+// of byte n / 8): line indices 64·t + n
+export function heldLines(b) {
+  const out = [];
+  for (let t = 0; t < TRACKS; t++) {
+    for (let n = 0; n < LINES; n++) if ((b[P.HELD + 8 * t + (n >> 3)] >> (n & 7)) & 1) out.push(lineIndex(t, n));
+  }
+  return out;
 }
 export const readJack = (b, j) => ({ track: b[jackAddr(j)], kind: b[jackAddr(j) + 1] });
 

@@ -183,6 +183,10 @@ export class Device extends EventTarget {
   reload() {
     return this.stateRequest(CMD.RELOAD, host.reload(), 5000);
   }
+  // SAVE (0.48 on): the sequencer's project to flash, as SAVE on the unit. ERR_STORE throws.
+  save() {
+    return this.request(CMD.SAVE, host.save(), (r) => r.type === 'saved', { timeout: 5000, retries: 0 });
+  }
   touchEvents(on) {
     return this.stateRequest(CMD.TOUCH_EVENTS, host.touchEvents(on));
   }

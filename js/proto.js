@@ -20,6 +20,8 @@ export const CMD = {
   TEXT: 0x28,
   TEXT_CLEAR: 0x2A,
   EDIT: 0x2C,
+  SAVE: 0x2E, // keeps the sequencer's project in flash: 2F (0.48 on)
+  SAVED: 0x2F,
   EVENT: 0x31, // M0's raw key and knob events: ignored
   TOUCH: 0x33,
   TRACKS: 0x35, // the tracks (space 3) changed: 35 counter (firmware 0.29 on)
@@ -153,6 +155,7 @@ export const host = {
   getState: () => frame(CMD.GET_STATE),
   select: (page) => frame(CMD.SELECT, [page & 0x7F]),
   reload: () => frame(CMD.RELOAD),
+  save: () => frame(CMD.SAVE),
   touchEvents: (on) => frame(CMD.TOUCH_EVENTS, [on ? 1 : 0]),
   text: (kind, first, texts) => frame(CMD.TEXT, [kind & 0x7F, first & 0x7F, texts.length & 0x7F, ...textChars(texts)]),
   textClear: () => frame(CMD.TEXT_CLEAR),
@@ -172,6 +175,7 @@ export const device = {
   tracks: (counter) => frame(CMD.TRACKS, [counter & 0x7F]),
   seq: (counter) => frame(CMD.SEQ, [counter & 0x7F]),
   error: (cmd, code) => frame(CMD.ERROR, [cmd & 0x7F, code & 0x7F]),
+  saved: () => frame(CMD.SAVED),
 };
 
 // Decodes a device -> host message. Returns null if it isn't one of ours.
@@ -211,6 +215,8 @@ export function decodeReply(msg) {
     case CMD.TRACKS:
       if (body.length < 1) return bad('short TRACKS');
       return { type: 'tracks', counter: body[0] };
+    case CMD.SAVED:
+      return { type: 'saved' };
     case CMD.SEQ:
       if (body.length < 1) return bad('short SEQ');
       return { type: 'seq', counter: body[0] };
@@ -235,6 +241,7 @@ export function decodeCommand(msg) {
     case CMD.IDENTIFY:
     case CMD.GET_STATE:
     case CMD.RELOAD:
+    case CMD.SAVE:
     case CMD.TEXT_CLEAR:
       return body.length ? { ...r, error: 1 } : r;
     case CMD.READ:
@@ -297,6 +304,8 @@ export function describeReply(r) {
       return `TRACKS changed (${r.counter})`;
     case 'seq':
       return `SEQUENCER changed (${r.counter})`;
+    case 'saved':
+      return 'SAVED (the project is in flash)';
     case 'event':
       return 'EVENT (raw)';
     case 'error':

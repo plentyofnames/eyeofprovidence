@@ -21,10 +21,12 @@ import { SeqUnit } from './seqmock.js';
 import { seqView } from './seqview.js';
 import { demoSequencer } from './demo.js';
 import { installAdapter, makeBridge, adapterOn } from './eopbridge.js';
+import * as F from './projfile.js';
+import { Folder, supported as foldersSupported } from './projects.js';
 
 const MOCK_KEY = 'eye-mock-store';
 const MOCK_SEQ_KEY = 'eye-mock-seq';
-const MOCK_FW = [0, 47]; // the demo unit: firmware 0.47, the steps edited, chord voicings
+const MOCK_FW = [0, 48]; // the demo unit: firmware 0.48, projects (the line bitmap, emptying a line, SAVE)
 const PREFS_KEY = 'eye-prefs';
 const CLIP_KEY = 'eye-clip';
 const MIN_FW = [0, 23];
@@ -32,10 +34,15 @@ const MIN_FW = [0, 23];
 const S = {
   store: new Store(),
   sel: { page: 0, cell: 0, multi: null }, // multi: a Set of cells when several are selected (bulk editing)
-  view: 'pages', // 'pages' | 'import' | 'seq'
+  view: 'pages', // 'pages' | 'import' | 'seq' | 'projects'
   seq: new SeqStore(), // the sequencer (spaces 4-6, 0.39 on)
   sv: { tab: 'tracks', track: 0, line: null, arr: 0, page: 0 }, // the sequencer view
   seqPaused: null, // {key, failed}: a read of the sequencer view's cancelled or failed, not tried again by itself
+  projects: new Folder(), // the projects folder (projects.js)
+  proj: { name: '', file: '' }, // the project opened or saved last: its name, its file in the folder
+  pjName: '', // the name in the Projects view's field
+  pending: null, // {name, seq}: a project's sequencer opened offline, opened when a BCR32 connects
+  saveSeq: false, // a project's sequencer opened: Send ends with SAVE (0.48), so the unit keeps it
   conn: null, // {dev, kind, name, info}
   devState: null, // {mode, page} as the BCR32 last said
   mock: null,
@@ -315,11 +322,12 @@ async function connect() {
     // the sequencer (0.39 on): the project and the arrangements now, the lines when shown
     const seqKept = Q.seqSupported(info) ? await job('Reading the sequencer', (j) => readSequencer(j)) : 0;
     S.history.clear(); // the image is the BCR32's now (plus your edits): undo starts here
+    if (S.pending && Q.seqSupported(info)) await openPending();
     live.reset();
     if (target === 'midi') S.prefs.lastPort = transport.name;
     savePrefs();
     if (S.devState.mode === 1 && S.view === 'pages') S.sel.page = S.devState.page;
-    say(kept || seqKept ? `Connected: Rotary Club ${info.fwMajor}.${info.fwMinor}. Your edits are kept: ${allSummary()} to send.`
+    say(kept || seqKept || dirtyAll() ? `Connected: Rotary Club ${info.fwMajor}.${info.fwMinor}. Your edits are kept: ${allSummary()} to send.`
       : `Connected: Rotary Club ${info.fwMajor}.${info.fwMinor}.`, 'ok');
     renderAll();
     syncEdits();
@@ -397,15 +405,16 @@ async function send() {
     const chunks = st.deviceChunks();
     const seqChunks = seqOk() ? S.seq.chunks() : [];
     const ctl = chunks.length > 0 || st.deviceDirtyBytes() > 0;
-    if (!ctl && !seqChunks.length) return say('Nothing to send: the BCR32 has it all.', 'ok');
+    const keep = S.saveSeq && seq48(); // a project opened: kept on the unit too (SAVE)
+    if (!ctl && !seqChunks.length && !keep) return say('Nothing to send: the BCR32 has it all.', 'ok');
     const what = changeSummary();
     j.total = chunks.length + seqChunks.length;
     const t0 = performance.now();
     const took = () => `(${((performance.now() - t0) / 1000).toFixed(1)} s)`;
     // the sequencer first: its WRITEs play at once (unsaved on the unit until STORE), no RELOAD
     const seq = seqChunks.length ? await sendSequencer(j) : null;
-    const issues = seq ? seqIssues(seq) : '';
-    if (!ctl) return say(`Sent ${seq.sent || 'nothing'} ${took()}.${issues}`, issues ? 'error' : 'ok');
+    const issues = (seq ? seqIssues(seq) : '') + (keep ? await saveOnUnit(j) : '');
+    if (!ctl) return say(`Sent ${seq?.sent || 'nothing'} ${took()}.${issues}`, /Not saved|Refused|Not taken/.test(issues) ? 'error' : 'ok');
     // Written into the BCR32's RAM first (st.written); only RELOAD makes it use and keep them.
     // Until RELOAD answers 21, nothing counts as stored: a Cancel or an error leaves the written
     // bytes to send (and a Read meanwhile keeps the stored bytes as their baseline), and the next
@@ -451,8 +460,23 @@ async function send() {
     st.committed();
     live.reset(); // RELOAD drops the RAM edits; the image has them now
     syncEdits();
-    say(`Sent ${[what, seq?.sent].filter(Boolean).join('; ')} ${took()}. Stored.${issues}`, issues ? 'error' : 'ok');
+    say(`Sent ${[what, seq?.sent].filter(Boolean).join('; ')} ${took()}. Stored.${issues}`, /Not saved|Refused|Not taken/.test(issues) ? 'error' : 'ok');
   });
+}
+
+// SAVE (0.48): the sequencer's project kept on the unit, as STORE held there
+async function saveOnUnit(j) {
+  j.label = 'Saving';
+  renderStatus();
+  try {
+    await S.conn.dev.save();
+    S.saveSeq = false;
+    S.seq.proj.dev?.fill(0, Q.P.UNSAVED, Q.P.UNSAVED + 1);
+    return ' Saved on the BCR32.';
+  } catch (e) {
+    logLine('!', null, e.message);
+    return e.code === ERR_STORE ? ' Not saved on the BCR32: a flash error.' : ' Not saved on the BCR32.';
+  }
 }
 
 // The sequencer's changed fields, then read back (SeqStore.send): {sent, refused, notTaken}.
@@ -562,6 +586,7 @@ async function reread() {
 function discard() {
   if (S.view === 'seq') {
     if (S.seq.loaded && seqEdit(() => S.seq.revertAll(), { label: 'discard' })) say('Sequencer back to the BCR32\'s. ⌘Z brings the edits back.');
+    S.saveSeq = false;
     return;
   }
   const base = S.store.dev ?? S.store.file;
@@ -620,6 +645,7 @@ async function save() {
 
 async function openFile(file) {
   const data = new Uint8Array(await file.arrayBuffer());
+  if (/\.rcproj$/i.test(file.name) || (data[0] === 0x7B && data.length !== M.SIZE)) return openProject(F.decode(new TextDecoder().decode(data)), 'both', file.name);
   if (/\.syx$/i.test(file.name) || data[0] === 0xF0) return importSyx(file, data);
   if (data.length !== M.SIZE) return say(`${file.name}: ${data.length} bytes; a backup is 4096.`, 'error');
   edit(() => img().set(data), { label: 'open ' + file.name });
@@ -632,6 +658,218 @@ async function openFile(file) {
   const n = S.store.deviceDirtyBytes();
   say(`Opened ${file.name}${M.hasHeader(data) || M.isBlank(data) ? '' : ' (no BCRC header)'}${S.conn?.info && n ? `: ${changeSummary()} to send` : ''}.`, 'ok');
   renderAll();
+}
+
+// ------------------------------------------------------------------ projects (projfile.js, projects.js)
+
+// A project is the pages and the sequencer, a Name.rcproj in the folder picked once. Saving reads
+// everything the unit's sequencer holds first (0.48); opening reads it too, then makes the file's
+// the editor's as edits (one undo step), and Send ends with SAVE so the unit keeps it.
+
+const seq48 = () => seqOk() && Q.fwHas([S.conn.info.fwMajor, S.conn.info.fwMinor], 48);
+// a project opened, sent or nothing to send, and the unit's project not saved
+const saveDue = () => S.saveSeq && seq48() && S.seq.proj.dev?.[Q.P.UNSAVED] === 1;
+
+function readEverything() {
+  return job('Reading the sequencer', (j) => S.seq.readEverything(S.conn.dev, {
+    stop: () => (j.cancelled || !S.conn ? 'Read cancelled.' : null),
+    step: (k, n) => ((j.done = k), (j.total = n), progress()),
+  }));
+}
+
+async function refreshProjects() {
+  try {
+    await S.projects.refresh();
+  } catch (e) {
+    showError(e);
+  }
+  renderAll();
+}
+async function pickFolder() {
+  try {
+    await S.projects.pick();
+  } catch (e) {
+    if (e.name !== 'AbortError') showError(e);
+    return;
+  }
+  await refreshProjects();
+}
+async function allowFolder() {
+  try {
+    await S.projects.allow();
+  } catch (e) {
+    showError(e);
+  }
+  await refreshProjects();
+}
+
+// What a project takes from the editor: its pages (once it has any), its sequencer read whole
+// from the unit (0.48), or as read whole before, or as opened offline
+async function projectParts() {
+  let seq = null;
+  if (seq48()) {
+    await readEverything();
+    seq = S.seq.projectData();
+  } else if (!S.conn && S.pending) seq = S.pending.seq;
+  else if (!S.conn && S.seq.whole) seq = S.seq.projectData();
+  return { pages: S.store.loaded ? Uint8Array.from(img()) : null, seq };
+}
+const noSeqNote = (parts) => (parts.seq ? '' : S.conn?.info ? ' No sequencer: Rotary Club 0.48 or later.' : ' No sequencer: connect to save it.');
+
+async function saveProject() {
+  const name = S.pjName.trim();
+  if (!name) return say('Name it first.', 'error');
+  try {
+    const parts = await projectParts();
+    if (!parts.pages && !parts.seq) return say('Nothing to save yet.', 'error');
+    const file = F.fileName(name);
+    const fw = S.conn?.info ? [S.conn.info.fwMajor, S.conn.info.fwMinor] : null;
+    await S.projects.write(file, F.encode({ name, fw, ...parts }));
+    S.proj = { name, file };
+    if (parts.pages) S.store.markSaved(file);
+    const note = noSeqNote(parts);
+    say(`Saved ${file}: ${F.summary(parts)}.${note}`, note ? 'error' : 'ok');
+  } catch (e) {
+    showError(e);
+  }
+  await refreshProjects();
+}
+// Without a folder (a browser without the File System Access API): as a download
+async function downloadProject() {
+  try {
+    const name = S.pjName.trim() || 'BCR32 project';
+    const parts = await projectParts();
+    if (!parts.pages && !parts.seq) return say('Nothing to save yet.', 'error');
+    const fw = S.conn?.info ? [S.conn.info.fwMajor, S.conn.info.fwMinor] : null;
+    download(new TextEncoder().encode(F.encode({ name, fw, ...parts })), F.fileName(name));
+    say(`Saved ${F.fileName(name)}: ${F.summary(parts)}.${noSeqNote(parts)}`, 'ok');
+  } catch (e) {
+    showError(e);
+  }
+}
+
+async function openFromFolder(item, which) {
+  try {
+    await openProject(F.decode(await S.projects.read(item.file)), which, item.file);
+  } catch (e) {
+    showError(e);
+  }
+}
+
+// A project made the editor's (which: 'both', 'seq' or 'pages'): its pages and its sequencer as
+// edits to send, one undo step. The sequencer once everything the unit holds is read (0.48);
+// offline, when a BCR32 connects. Send then saves it on the unit too.
+async function openProject(p, which, file = '') {
+  const name = p.name || F.nameOf(file) || 'project';
+  const pages = which !== 'seq' ? p.pages : null;
+  let seq = which !== 'pages' ? p.seq : null;
+  let note = '';
+  if (seq && S.conn?.info && !seq48()) {
+    note = ' No sequencer: Rotary Club 0.48 or later.';
+    seq = null;
+  } else if (seq && !S.conn) {
+    S.pending = { name, seq };
+    note = ' Its sequencer opens when a BCR32 connects.';
+    seq = null;
+  }
+  if (seq) {
+    await readEverything();
+    S.seq.prepareProject(seq);
+  }
+  const step = pages || seq ? S.history.record(() => {
+    if (pages) img().set(pages);
+    if (seq) S.seq.applyProject(seq);
+  }, { label: 'open ' + name }) : null;
+  if (step && seq) step.project = true;
+  if (seq) S.saveSeq = true;
+  if (pages) {
+    S.store.touchAll(); // all of it is what you want, as an opened .bin
+    S.store.file = Uint8Array.from(img());
+    S.store.fileName = file || name;
+    S.store.loaded = true;
+    syncEdits();
+  }
+  S.proj = { name, file };
+  S.pjName = name;
+  const what = which === 'seq' ? ' (sequencer)' : which === 'pages' ? ' (pages)' : '';
+  const n = dirtyAll();
+  say(`Opened ${name}${what}${S.conn?.info ? `: ${n ? allSummary() + ' to send' : 'nothing to send'}` : ''}.${note}`, note && !S.pending ? 'error' : 'ok');
+  renderAll();
+}
+
+// The sequencer of a project opened offline, once a BCR32 is connected (in connect)
+async function openPending() {
+  const { name, seq } = S.pending;
+  S.pending = null;
+  if (!seq48()) return say(`${name}: no sequencer: Rotary Club 0.48 or later.`, 'error');
+  await readEverything();
+  S.seq.prepareProject(seq);
+  const step = S.history.record(() => S.seq.applyProject(seq), { label: 'open ' + name });
+  if (step) step.project = true;
+  S.saveSeq = true;
+}
+
+async function deleteProject(item) {
+  try {
+    const to = await S.projects.remove(item.file);
+    if (S.proj.file === item.file) S.proj.file = '';
+    say(`${item.file} moved to ${S.projects.name}/Deleted${to === item.file ? '' : ' as ' + to}.`);
+  } catch (e) {
+    showError(e);
+  }
+  await refreshProjects();
+}
+
+const when = (d) => (d && !Number.isNaN(+d) ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : '');
+
+function projectsView() {
+  const f = S.projects;
+  const busy = !!S.job;
+  const out = [h('h2', {}, 'Projects')];
+  const nameField = h('input', { class: 'pj-name', type: 'text', placeholder: 'Name', value: S.pjName, maxlength: 80, spellcheck: false,
+    oninput: (e) => {
+      S.pjName = e.target.value;
+      const b = $('#pjsave');
+      if (b) b.textContent = saveLabel();
+    },
+    onkeydown: (e) => e.key === 'Enter' && $('#pjsave')?.click() });
+  const what = [S.store.loaded && 'pages', (seq48() || (!S.conn && (S.pending || S.seq.whole))) && 'sequencer'].filter(Boolean).join(' + ') || 'nothing yet';
+  if (!foldersSupported()) {
+    out.push(h('div', { class: 'pj-save' }, nameField,
+      h('button', { class: 'primary', disabled: busy, onclick: downloadProject }, 'Save'),
+      h('button', { disabled: busy, onclick: () => $('#fileinput').click() }, 'Open'),
+      h('span', { class: 'hint' }, what)));
+    out.push(h('p', { class: 'hint' }, 'No folder in this browser: Chrome or Edge keep one.'));
+    return h('div', { class: 'projects' }, out);
+  }
+  const folder = !f.handle ? [h('button', { class: 'primary', onclick: pickFolder }, 'Pick a folder'), h('span', { class: 'hint' }, 'e.g. Documents › BCR32 Projects')]
+    : [h('span', {}, 'Folder ', h('b', {}, f.name)),
+      f.access !== 'granted' ? h('button', { class: 'primary', onclick: allowFolder }, 'Allow') : null,
+      h('button', { onclick: pickFolder }, 'Change')];
+  out.push(h('div', { class: 'pj-folder' }, folder));
+  if (!f.ready) return h('div', { class: 'projects' }, out);
+  out.push(h('div', { class: 'pj-save' }, nameField,
+    h('button', { id: 'pjsave', class: 'primary', disabled: busy, onclick: saveProject }, saveLabel()),
+    h('span', { class: 'hint' }, what)));
+  const list = f.list ?? [];
+  if (!list.length) out.push(h('p', { class: 'hint' }, f.list ? 'No projects here yet.' : 'Reading…'));
+  else {
+    out.push(h('div', { class: 'pj-list' }, list.map((item) => h('div', { class: 'pj-row' + (item.file === S.proj.file ? ' on' : '') + (item.error ? ' bad' : '') },
+      h('span', { class: 'nm', title: item.file }, item.name),
+      h('span', { class: 'what' }, item.error ?? item.summary),
+      h('span', { class: 'when' }, when(item.saved ?? new Date(item.modified))),
+      h('span', { class: 'acts' },
+        h('button', { disabled: busy || !!item.error, onclick: () => openFromFolder(item, 'both') }, 'Open'),
+        h('button', { disabled: busy || !item.hasSeq, onclick: () => openFromFolder(item, 'seq'), title: 'Only its sequencer' }, 'Sequencer'),
+        h('button', { disabled: busy || !item.hasPages, onclick: () => openFromFolder(item, 'pages'), title: 'Only its pages' }, 'Pages'),
+        h('button', { class: 'danger-outline', disabled: busy, onclick: () => deleteProject(item), title: `To ${f.name}/Deleted` }, 'Delete'))))));
+  }
+  return h('div', { class: 'projects' }, out);
+}
+// Save, or Replace when another project has that file name
+function saveLabel() {
+  const file = F.fileName(S.pjName.trim() || 'x');
+  return S.pjName.trim() && S.projects.has(file) && file !== S.proj.file ? 'Replace' : 'Save';
 }
 
 // ------------------------------------------------------------------ import (Night Shift's pages)
@@ -769,9 +1007,11 @@ function undoRedo(redo) {
   if (!step) return;
   S.store.touch(step.changes.keys());
   S.seq.tidy(); // an undone edit of a line emptied on the unit since can't be sent
+  if (step.project) S.saveSeq = redo; // a project's sequencer opened: SAVE after Send, or not
   const first = step.changes.keys().next().value;
   const sq = first >= M.SIZE ? SeqStore.locate(first) : null;
   if (!sq && S.view === 'seq') S.view = 'pages'; // a controller step: show it there
+  if (S.view === 'projects') S.view = 'pages';
   if (sq) { // the sequencer: show where the step was
     S.view = 'seq';
     if (sq.space === Q.SP.ARRS) Object.assign(S.sv, { tab: 'arrs', arr: sq.a });
@@ -811,9 +1051,11 @@ function renderToolbar() {
   chip.className = 'chip ' + (info ? 'on' : c ? 'wait' : '');
   chip.textContent = info ? `${c.name} · ${info.fwMajor}.${info.fwMinor}` : c ? 'connecting…' : S.store.fileName ? 'offline · ' + S.store.fileName : 'offline';
   const send = $('#send');
-  send.disabled = !info || busy || !n;
+  const keep = info && saveDue();
+  send.disabled = !info || busy || !(n || keep);
   send.textContent = 'Send';
-  send.title = info && n ? `Write ${allSummary()} to the BCR32 (pages stored; the sequencer's unsaved there until STORE)` : 'Write the changes to the BCR32';
+  send.title = info && n ? `Write ${allSummary()} to the BCR32 (pages stored; the sequencer's unsaved there until STORE${S.saveSeq ? ', or saved: a project' : ''})`
+    : keep ? 'Save the project on the BCR32' : 'Write the changes to the BCR32';
   $('#reread').disabled = !info || busy;
   $('#undo').disabled = !S.history.canUndo;
   $('#redo').disabled = !S.history.canRedo;
@@ -828,10 +1070,11 @@ function renderToolbar() {
   $('#save').disabled = busy || !S.store.loaded;
   $('#import').classList.toggle('on', S.view === 'import');
   document.body.classList.toggle('connected', !!info);
-  document.body.classList.toggle('seqmode', S.view === 'seq');
+  document.body.classList.toggle('seqmode', S.view === 'seq' || S.view === 'projects');
   const ctlBtn = $('#modes [data-view="pages"]');
   const seqBtn = $('#modes [data-view="seq"]');
-  ctlBtn.classList.toggle('on', S.view !== 'seq');
+  $('#modes [data-view="projects"]').classList.toggle('on', S.view === 'projects');
+  ctlBtn.classList.toggle('on', S.view === 'pages' || S.view === 'import');
   ctlBtn.classList.toggle('dirty', !!S.store.deviceDirtyBytes());
   seqBtn.classList.toggle('on', S.view === 'seq');
   seqBtn.classList.toggle('dirty', !!seqDirty());
@@ -844,12 +1087,14 @@ function setView(v) {
   if (v === 'seq' && S.conn?.info && !seqOk()) return;
   S.view = v;
   renderAll();
+  if (v === 'projects') refreshProjects();
 }
 
 function renderMain() {
   const main = $('#main');
   if (S.view === 'import') return replace(main, importView());
   if (S.view === 'seq') return replace(main, ...seqView(seqCtx()));
+  if (S.view === 'projects') return replace(main, projectsView());
   if (!S.store.loaded && !S.conn) return replace(main, welcome());
   if (S.reading && !S.store.dev && !S.store.loaded) return replace(main, h('div', { class: 'reading' }, `Reading ${S.conn?.name ?? 'the BCR32'}…`));
   replace(main, pageBar(), h('div', { class: 'knobs', id: 'knobs' }, range(0, M.KNOBS).map((c) => cellBox(S.sel.page, c))),
@@ -883,6 +1128,7 @@ function welcome() {
     h('div', { class: 'welcome-actions' },
       h('button', { class: 'primary', onclick: go(() => (($('#target').value = 'mock'), connect())) }, 'Demo BCR32'),
       h('button', { onclick: go(() => (($('#target').value = 'midi'), renderToolbar(), connect())) }, S.prefs.lastPort ? `Connect ${S.prefs.lastPort}` : 'Connect BCR32'),
+      h('button', { onclick: go(() => setView('projects')) }, 'Projects'),
       h('button', { onclick: go(openImport) }, 'Import Night Shift'),
       h('button', { onclick: go(() => $('#fileinput').click()) }, 'Open .bin'),
       h('button', { onclick: go(() => ((S.store.loaded = true), renderAll())) }, 'Start blank')),
@@ -1516,6 +1762,7 @@ function init() {
     }
   });
   if (S.prefs.lastPort) $('#target').value = 'midi';
+  S.projects.restore().then(() => S.view === 'projects' && refreshProjects());
   claudeButton();
   renderAll();
   renderLog();
@@ -1566,6 +1813,6 @@ function claudeButton() {
 }
 
 // For debugging from the console.
-window.eye = { S, M, I, Q, connect, disconnect, send, edit, seqEdit, undoRedo, getMock, renderAll };
+window.eye = { S, M, I, Q, F, connect, disconnect, send, edit, seqEdit, undoRedo, getMock, renderAll, refreshProjects };
 
 init();

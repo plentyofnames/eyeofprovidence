@@ -48,6 +48,8 @@ export class SeqUnit {
     this.arrs = arrs;
     this.lines = lines; // line index -> 0x800 bytes, for the lines that hold something
     this.counter = 0;
+    this.arrUnsaved = false;
+    this.saveError = 0; // a test: the flash error SAVE answers
     this.onChange = null; // the mock: 37 counter to the host
   }
 
@@ -61,6 +63,16 @@ export class SeqUnit {
     if (!size || addr >= size || len > size - addr) return null;
     if (space === Q.SP.PROJECT) {
       const out = this.proj.slice(addr, addr + len);
+      for (let k = 0; k < len; k++) {
+        const a = addr + k;
+        if (a === Q.P.UNSAVED) out[k] = this.anyUnsaved() ? 1 : 0; // 0.48
+        else if (a >= Q.P.HELD && a < Q.P.HELD + 8 * Q.TRACKS) {
+          const t = (a - Q.P.HELD) >> 3;
+          let bits = 0;
+          for (let n = 0; n < 8; n++) if (this.lines.has(Q.lineIndex(t, 8 * ((a - Q.P.HELD) & 7) + n))) bits |= 1 << n;
+          out[k] = bits;
+        }
+      }
       for (let k = 0; k < len; k++) if (!this.has(Q.fieldAt(space, addr + k).since)) out[k] = NONE; // not in its firmware
       return out;
     }
@@ -106,6 +118,11 @@ export class SeqUnit {
       const i = Math.floor(addr / Q.LINE_SIZE);
       const at = i * Q.LINE_SIZE;
       if (addr + len > at + Q.LINE_SIZE) return 1; // another line
+      if (this.has(48) && addr === at && data[0] === 0) {
+        // 0.48: emptied, its saved version too; the rest of the WRITE goes with it
+        if (this.lines.delete(i)) this.changed();
+        return 0;
+      }
       if (this.has(46) && addr === at && data[0] === 1 && !this.lines.has(i)) {
         // 0.46: an empty slot made a line of its track's machine
         const made = Q.newLine(this.proj[Q.trackAddr(Math.floor(i / Q.LINES)) + Q.T.MACHINE]);
@@ -123,7 +140,21 @@ export class SeqUnit {
       for (let a = Math.floor(addr / Q.ARR_SIZE); a < Q.ARRS && a * Q.ARR_SIZE < addr + len; a++) this._writeArr(a, addr, data);
     }
     const differs = (a, b) => a.some((x, k) => x !== b[k]);
+    if (differs(this.arrs, before[1])) this.arrUnsaved = true;
     if (differs(this.proj, before[0]) || differs(this.arrs, before[1]) || (line && differs(line[0], line[1]))) this.changed();
+    return 0;
+  }
+
+  // 0.48: a line or an arrangement not saved (project byte 0x24)
+  anyUnsaved() {
+    return this.arrUnsaved || [...this.lines.values()].some((l) => l[Q.L.UNSAVED] === 1);
+  }
+  // 0.48: SAVE, as on the unit: what isn't saved, saved (0 or the flash error)
+  save() {
+    if (this.saveError) return this.saveError;
+    for (const l of this.lines.values()) l[Q.L.UNSAVED] = 0;
+    this.arrUnsaved = false;
+    this.saves = (this.saves ?? 0) + 1;
     return 0;
   }
 

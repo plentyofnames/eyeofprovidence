@@ -9,6 +9,12 @@ import * as Q from './seq.js';
 export const KEY = { PROJ: 0x10000, ARRS: 0x20000, LINE: 0x100000 };
 const LINE_KEY_SIZE = Q.LINE_SIZE; // a line's bytes an edit can touch: its settings, and its steps from 0.46
 const OWN_ECHO_MS = 2000; // a 37 this soon after the editor's own Send is its echo (at most one a second)
+// A line to make again on Send (0.48): the engine its new self has, in a byte no READ fills (past
+// the lanes), FF for none. Emptied first, then made as a line made here (a project from a file whose
+// track plays another machine there).
+export const REMAKE = Q.LINE_SIZE - 1;
+const EMPTY_STEPS = new Uint8Array(Q.LINE_SIZE - Q.LANES_AT).fill(0xFF); // what an empty line's steps read
+const clearChunk = (r) => ({ off: 0, addr: r.base, data: Uint8Array.of(0) });
 
 export class Region {
   // span: the bytes an edit can change, from the start (a line: its head); ctx: the store's {fw}
@@ -67,6 +73,11 @@ export class Region {
 
   chunks() {
     if (!this.dev || !Q.changedRange(this.img, this.dev, 0, this.span)) return [];
+    if (this.space === Q.SP.LINES && this.dev[Q.L.HAS] === 1 && Q.fwHas(this.ctx.fw, 48)) {
+      // emptied here, or to make again with another engine (0.48): byte 0 alone, the rest goes with it
+      if (this.img[Q.L.HAS] === 0) return [clearChunk(this)];
+      if (this.img[REMAKE] !== Q.NONE && this.img[REMAKE] !== this.dev[Q.L.ENGINE]) return [clearChunk(this)];
+    }
     return Q.seqChunks(this.space, this.img.subarray(0, this.span), this.dev.subarray(0, this.span), { base: this.base, fw: this.ctx.fw });
   }
   // What Send would write here, in bytes
@@ -103,6 +114,7 @@ export class SeqStore {
     this.tracks = new Map(); // t -> its 64 line heads: 'read', 'stale' (changed on the unit) or 'reread' (a Read)
     this.readOnly = false; // space 4's head isn't the layout this editor knows (seq.js headOk)
     this.ownUntil = 0; // a 37 before then is the echo of the editor's own Send
+    this.whole = false; // everything the unit holds read (readEverything) since it connected
   }
 
   // The firmware of the unit read last, [major, minor]: what it lacks is neither shown nor sent.
@@ -120,6 +132,7 @@ export class SeqStore {
   // A new link: what the unit holds is "as connected" again, as read from now on.
   connected(fw) {
     this.fw = fw;
+    this.whole = false;
     for (const r of this.all()) r.conn = null;
   }
 
@@ -258,6 +271,14 @@ export class SeqStore {
     r.head = true;
     return r;
   }
+  // A line emptied (0.48): as the unit reads an empty one. Send writes byte 0 (the unit deletes it,
+  // its saved version too); undone after that, Send makes it again with what it held.
+  clearLine(t, n) {
+    const r = this.line(t, n);
+    r.img.set(Q.emptyLine());
+    r.made = false;
+    return r;
+  }
   // Cleared: unused, as the unit reads one, so the undo step holds all of it. Send writes byte 0
   // (the unit deletes it, its saved version too); undone after that, Send writes it whole again.
   clearArr(a) {
@@ -312,11 +333,80 @@ export class SeqStore {
   async readLine(dev, t, n, lanes = true) {
     const r = await this.readHead(dev, t, n);
     if (!lanes) return r;
-    const hd = Q.readHead(r.img);
-    if (hd.has && hd.lanes) r.fromDevice(Q.LANES_AT, await dev.readRange(Q.SP.LINES, Q.lineAddr(t, n) + Q.LANES_AT, Q.LANE_SIZE * hd.lanes));
+    const hd = Q.readHead(r.dev); // as the unit holds it
+    if (!hd.has) r.fromDevice(Q.LANES_AT, EMPTY_STEPS); // empty there: its steps read FF, no READ
+    else if (hd.lanes) r.fromDevice(Q.LANES_AT, await dev.readRange(Q.SP.LINES, Q.lineAddr(t, n) + Q.LANES_AT, Q.LANE_SIZE * hd.lanes));
     r.lanes = true;
     r.lanesStale = false;
     return r;
+  }
+
+  // Everything the unit holds (0.48 on: the project's line bitmap): the project, the arrangements
+  // and each line that holds something, steps and all; a line read before that it holds empty now,
+  // its head again. What a project file takes. step(k, n) as it goes. Returns the bytes of edits.
+  async readEverything(dev, { stop = () => null, step = () => {} } = {}) {
+    if (!this.fw || !Q.fwHas(this.fw, 48)) throw new Error('Projects need Rotary Club 0.48 or later.');
+    await this.readAll(dev);
+    const held = new Set(Q.heldLines(this.proj.dev));
+    const todo = [...new Set([...held, ...[...this.lines.values()].filter((r) => r.dev?.[Q.L.HAS] === 1 || r.img[Q.L.HAS] === 1).map((r) => r.index)])].sort((a, b) => a - b);
+    for (let k = 0; k < todo.length; k++) {
+      const why = stop();
+      if (why) throw new Error(why);
+      const i = todo[k];
+      await this.readLine(dev, Math.floor(i / Q.LINES), i % Q.LINES, true);
+      step(k + 1, todo.length);
+    }
+    this.tidy();
+    this.whole = true;
+    return this.dirtyBytes();
+  }
+
+  // A project file's sequencer ({project, arrangements, lines: Map index -> 0x800 bytes},
+  // projfile.js) made the editor's, as edits to send, once everything is read (readEverything):
+  // the project's and the arrangements' fields as the file has them; each of its lines made where
+  // the unit holds none, set where it holds one of the same engine, made again where its engine
+  // differs (REMAKE); every other line the unit holds emptied. Send writes it all (0.48: emptied
+  // lines). prepareProject first, outside the undo step: the step covers the lines it adds.
+  prepareProject(seq) {
+    for (const i of seq.lines.keys()) {
+      const r = this.line(Math.floor(i / Q.LINES), i % Q.LINES);
+      if (!r.dev) { // not read: readEverything read every line the unit holds, so it's empty there
+        r.dev = Q.emptyLine();
+        r.img.set(r.dev);
+      }
+      if (r.dev[Q.L.HAS] !== 1) r.lanes = true; // an empty line's steps: FF, known
+      r.head = true;
+    }
+  }
+  applyProject(seq) {
+    this.proj.writableFrom(seq.project);
+    this.arrs.writableFrom(seq.arrangements);
+    for (const r of this.lines.values()) {
+      const from = seq.lines.get(r.index);
+      const there = r.dev?.[Q.L.HAS] === 1;
+      if (!from) {
+        if (there || r.img[Q.L.HAS] === 1) this.clearLine(r.t, r.n);
+        continue;
+      }
+      if (!there) {
+        r.img.set(from);
+        r.made = true;
+      } else if (from[Q.L.ENGINE] !== r.dev[Q.L.ENGINE]) {
+        r.img.set(from);
+        r.img[REMAKE] = from[Q.L.ENGINE];
+      } else {
+        r.writableFrom(from);
+        r.img[REMAKE] = Q.NONE;
+      }
+    }
+    this.tidy();
+  }
+  // The editor's sequencer as a project file takes it: {project, arrangements, lines} (the lines
+  // that hold something here, read whole)
+  projectData() {
+    const lines = new Map();
+    for (const r of this.lines.values()) if (r.img[Q.L.HAS] === 1 && (r.lanes || r.made)) lines.set(r.index, Uint8Array.from(r.img));
+    return { project: Uint8Array.from(this.proj.img), arrangements: Uint8Array.from(this.arrs.img), lines };
   }
 
   // A 37: the unit changed something in spaces 4-6 (an edit there, a recall, a seam, a WRITE).
@@ -377,8 +467,9 @@ export class SeqStore {
     while (queue.length) {
       const c = queue.shift();
       if (dropped.has(c.region)) continue;
-      // an empty line made here: this WRITE makes it on the unit (0.46)
+      // an empty line made here: this WRITE makes it on the unit (0.46); one emptied (0.48)
       const making = c.space === Q.SP.LINES && c.off === 0 && c.data[0] === 1 && c.region.dev?.[Q.L.HAS] !== 1;
+      const emptying = c.space === Q.SP.LINES && c.off === 0 && c.data[0] === 0 && c.region.dev?.[Q.L.HAS] === 1;
       const why = stop();
       if (why) {
         err = Object.assign(new Error(why), { stopped: true });
@@ -406,6 +497,20 @@ export class SeqStore {
       done.push(c);
       step();
       const r = c.region;
+      if (emptying && r.img[Q.L.HAS] === 1) {
+        // emptied to be made again (another engine): read as empty, then on as a line made here
+        c.remade = true; // not "not taken": it holds something again after
+        r.img[REMAKE] = Q.NONE;
+        r.made = true;
+        try {
+          await this.readLine(dev, r.t, r.n, true);
+        } catch (e) {
+          err = e;
+          break;
+        }
+        for (let k = queue.length - 1; k >= 0; k--) if (queue[k].region === r) queue.splice(k, 1);
+        queue.unshift(...r.chunks().map((x) => ({ ...x, space: r.space, region: r })));
+      }
       if (making) {
         // made on the unit: read it as made, then send only what was edited in it
         try {
@@ -426,7 +531,7 @@ export class SeqStore {
       err ??= e;
     }
     if (err) throw err;
-    return { sent: SeqStore.describe(done), refused, notTaken: [...new Set(done.flatMap((c) => SeqStore.names(c, true)))] };
+    return { sent: SeqStore.describe(done), refused, notTaken: [...new Set(done.filter((c) => !c.remade).flatMap((c) => SeqStore.names(c, true)))] };
   }
 
   async readBack(dev, done, lines = []) {

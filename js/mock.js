@@ -137,7 +137,9 @@ export class MockBcr32 {
     if (!noReply) this.handling = true;
     if (c.error) return err(c.error);
     // IDENTIFY, a backup's or the tracks' READ and a refused WRITE elsewhere leave the FH-2 sync on
-    if (c.cmd !== CMD.IDENTIFY && !((c.cmd === CMD.READ || c.cmd === CMD.WRITE) && c.space !== SPACE.CONTROLLER)) this.syncOff = true;
+    // (and SAVE, 0.48)
+    const seqSave = c.cmd === CMD.SAVE && this.seq && this.seq.has(48);
+    if (c.cmd !== CMD.IDENTIFY && !seqSave && !((c.cmd === CMD.READ || c.cmd === CMD.WRITE) && c.space !== SPACE.CONTROLLER)) this.syncOff = true;
     switch (c.cmd) {
       case CMD.IDENTIFY: {
         const info = Uint8Array.from([0x52, 0x43, ...new Array(48).fill(0)]); // "RC", then M0's fields
@@ -208,6 +210,11 @@ export class MockBcr32 {
         this.store = Uint8Array.from(this.ram);
         this._updated('store');
         return this._reply(this._state(), 20);
+      case CMD.SAVE: // 0.48: the sequencer's project to flash; before, an unknown command
+        if (!seqSave) return err(5);
+        if (this.seq.save()) return this._reply(reply.error(CMD.SAVE, 4), 20);
+        this._updated('seq');
+        return this._reply(reply.saved(), 20);
       case CMD.TOUCH_EVENTS:
         this.touchOn = c.on;
         this._updated('touch');
