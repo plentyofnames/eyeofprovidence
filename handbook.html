@@ -219,14 +219,14 @@ footer { max-width: 1000px; margin: 16px auto 0; font-size: 12px; color: var(--i
 
 <div class="top">
   <div class="brand">
-    <h1>Rotary Club <span>·</span> Handbook<span class="ver">M1 0.46</span></h1>
+    <h1>Rotary Club <span>·</span> Handbook<span class="ver">M1 0.47</span></h1>
     <div class="find"><input id="q" type="search" placeholder="Find a setting: tempo, glide, chord…" aria-label="Find a setting" autocomplete="off"></div>
   </div>
   <nav id="nav" aria-label="Pages"></nav>
 </div>
 <div id="results" class="results" hidden></div>
 <main id="page"></main>
-<footer><span>Rotary Club M1 0.46 for the BCR32 · docs/handbook.html</span><span>Editor: <a href="https://plentyofnam.es/eyeofprovidence/">plentyofnam.es/eyeofprovidence</a></span></footer>
+<footer><span>Rotary Club M1 0.47 for the BCR32 · docs/handbook.html</span><span>Editor: <a href="https://plentyofnam.es/eyeofprovidence/">plentyofnam.es/eyeofprovidence</a></span></footer>
 
 <script>
 "use strict";
@@ -289,8 +289,9 @@ const LEN = {
     pushed: "In between: a twelfth a notch, as on the other note machines; shown in 16ths.", ring: "A bar.", note: "The Typhoon's 2 ms gaps are kept: a gate rising again cuts the one before." },
 };
 const CHORD = {
-  zaq: { k: 9, n: "CHORD", c: C.red, turn: "Off, 12 chords (min, maj, dim, aug, dim7, m7b5, m7, mMaj7, 7, 6, maj7, maj7#5), then 11 intervals (+m2 … +M7) over the step's pitch.",
-    pushed: "The root an octave below or above too.", ring: "A dot by kind; the first or last LED: the octave." },
+  zaq: { k: 9, n: "CHORD", c: C.red, turn: "Off, 12 chords (min, maj, dim, aug, dim7, m7b5, m7, mMaj7, 7, 6, maj7, maj7#5), then 11 intervals (+m2 … +M7) over the step's pitch. Key 9 again: the voicing, close, auto, inv 1–3, open (drop 2), wide (root and 5th an octave down). Again: the chord.",
+    pushed: "The root an octave below or above too. On the voicing: the same.", ring: "A dot by kind; the first or last LED: the octave. The voicing: a dot, close at the left.",
+    note: "PITCH stays the root. Auto: the inversion moving least from the chord the track played last, across the loop's end; after PLAY close. A fixed voicing anchors a run of auto chords." },
   plaits: { k: 9, n: "CHORD", c: C.red, turn: "Plaits' 11 chords: OCT, 5, sus4, m, m7, m9, m11, 69, M9, M7, M. Sent on the chord CC (EDIT 22) just before the note.",
     pushed: "The inversion on TIMBRE: Plaits' 20 steps (inv1–3, then an octave up), sent on the TIMBRE CC (EDIT 16).", ring: "A dot by chord." },
 };

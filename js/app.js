@@ -24,7 +24,7 @@ import { installAdapter, makeBridge, adapterOn } from './eopbridge.js';
 
 const MOCK_KEY = 'eye-mock-store';
 const MOCK_SEQ_KEY = 'eye-mock-seq';
-const MOCK_FW = [0, 46]; // the demo unit: firmware 0.46, the steps edited
+const MOCK_FW = [0, 47]; // the demo unit: firmware 0.47, the steps edited, chord voicings
 const PREFS_KEY = 'eye-prefs';
 const CLIP_KEY = 'eye-clip';
 const MIN_FW = [0, 23];

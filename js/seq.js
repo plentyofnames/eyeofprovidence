@@ -523,14 +523,15 @@ export const engineOf = (machine) => (machine === M.CC ? ENGINE.CC : machine ===
 // Each lane's range and resting value (lanes.c s_lanes): [min, max, default]
 export const LANE_DESC = {
   1: [0, 23, 0], 2: [1, 119, 70], 3: [0, 784, 2], 4: [-127, 127, 0], 5: [0, 1, 0], 8: [-2048, 2168, 0], 9: [0, 8, 0],
-  16: [0, 127, 60], 17: [0, 127, 100], 18: [0, 1, 0], 19: [0, 1, 0], 20: [0, 639, 0], 21: [0, 383, 128], 22: [0, 383, 128],
+  16: [0, 127, 60], 17: [0, 127, 100], 18: [0, 1, 0], 19: [0, 1, 0], 20: [0, 671, 0], 21: [0, 383, 128], 22: [0, 383, 128],
   23: [-1920, 1936, 0], 24: [0, 383, 128], 25: [0, 383, 128], 26: [0, 383, 128], 27: [0, 383, 128], 28: [0, 383, 128], 29: [0, 383, 128],
 };
 export const laneDefault = (id) => LANE_DESC[id]?.[2] ?? 0;
-// A value the firmware takes for this lane (seqspace.c lane_value_ok)
-export function laneValueOk(id, v) {
+// A value the firmware takes for this lane (seqspace.c lane_value_ok); fw [major, minor] if known
+export function laneValueOk(id, v, fw) {
   const d = LANE_DESC[id];
   if (!d || !Number.isInteger(v) || v < d[0] || v > d[1]) return false;
+  if (id === LANE.CHORD && v > 639 && !fwHas(fw, VOICINGS_SINCE)) return false; // 671 from 0.47
   if ((id === 21 || id === 22 || (id >= 24 && id <= 29)) && (v & 0xFF) > 128) return false;
   if (id === LANE.NOTE_LEN && v === 16) return false;
   return true;
@@ -567,11 +568,19 @@ export function plaitsLabel(v) {
   const oct = Math.floor(i / 4);
   return chord + (inv ? ` inv${inv}` : '') + (oct ? (inv ? `+${oct}` : ` +${oct}oct`) : '');
 }
+// A zaq chord's voicing (0.47, zaq.c): type + 32 x (oct + 3 x voicing); a Plaits' its own
+export const VOICINGS = ['close', 'auto', 'inv 1', 'inv 2', 'inv 3', 'open', 'wide'];
+export const VOICINGS_SINCE = 47;
+export function chordParts(v) {
+  const x = v > 0 ? v : 0;
+  const k = Math.floor(x / 32);
+  const voicing = Math.floor(k / 3);
+  return { type: (x % 32) % CHORDS.length, oct: k % 3, voicing: voicing < VOICINGS.length ? voicing : 0 };
+}
+export const chordValue = (type, oct = 0, voicing = 0) => type + 32 * (oct + 3 * voicing);
 export function chordLabel(v) {
-  const x = v < 0 ? 0 : v;
-  const type = (x % 32) % CHORDS.length;
-  const oct = Math.floor(x / 32);
-  return CHORDS[type] + (oct === 1 ? ' -8va' : oct === 2 ? ' +8va' : '');
+  const { type, oct, voicing } = chordParts(v);
+  return CHORDS[type] + (oct === 1 ? ' -8va' : oct === 2 ? ' +8va' : '') + (type && voicing ? ` ${VOICINGS[voicing]}` : '');
 }
 // a Knights Sampler's REC: its note length + 1 (0 none) + 32 x its own delay (knights.c)
 export function recParts(v) {

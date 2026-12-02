@@ -144,9 +144,12 @@ const bool = (id, x) => {
 };
 
 // Words (or a number in the lane's own unit, or {raw: n}) to the lane's value; throws with a reason
-export function parseValue(id, x, machine) {
+export function parseValue(id, x, machine, fw) {
   const v = parseRaw(id, x, machine);
-  if (!Q.laneValueOk(id, v)) throw bad(id, x, `out of range`);
+  if (!Q.laneValueOk(id, v, fw)) throw bad(id, x, `out of range`);
+  if (id === L.CHORD && machine !== Q.M.PLAITS && Q.chordParts(v).voicing && !Q.fwHas(fw, Q.VOICINGS_SINCE)) {
+    throw bad(id, x, `voicings need Rotary Club 0.${Q.VOICINGS_SINCE}`);
+  }
   if (id === L.DELAY && Math.abs(v) > DELAY_MAX) throw bad(id, x, `delay is -${DELAY_MAX} … +${DELAY_MAX} ticks (120 a 16th)`);
   if (id === L.PITCH && machine === Q.M.KNIGHTS && (v < KNIGHTS_LOW || v > KNIGHTS_HIGH)) throw bad(id, x, 'a Knights Sampler plays -18 … +24 semitones');
   return v;
@@ -240,10 +243,23 @@ function parseChord(x, machine) {
     return chord + 32 * step;
   }
   if (/^(off|none|no chord)$/i.test(s)) return 0;
-  const m = /^(.*?)\s*([+-]8va)?$/i.exec(s);
-  const type = Q.CHORDS.findIndex((c) => c.toLowerCase() === m[1].toLowerCase());
-  if (type < 0) throw bad(L.CHORD, x, `a chord or interval: ${Q.CHORDS.slice(1).join(', ')}; "+8va" / "-8va" adds the root an octave above or below`);
-  return type + 32 * (m[2] ? (m[2].startsWith('-') ? 1 : 2) : 0);
+  // the chord, then "+8va" / "-8va" and a voicing (0.47) in either order: "maj7 -8va inv 1"
+  let rest = s, oct = 0, voicing = 0, m2;
+  for (let k = 0; k < 2; k++) {
+    if ((m2 = /\s+([+-])8va$/i.exec(rest))) {
+      oct = m2[1] === '-' ? 1 : 2;
+      rest = rest.slice(0, m2.index);
+    } else if ((m2 = /\s+(close|auto|inv\s*([1-3])|open|drop\s*2\s*(?:&|and|\+)\s*4|drop\s*2|wide)$/i.exec(rest))) {
+      const w = m2[1].toLowerCase();
+      voicing = m2[2] ? 1 + Number(m2[2]) : w.startsWith('drop') ? (/4$/.test(w) ? 6 : 5) : Q.VOICINGS.indexOf(w);
+      rest = rest.slice(0, m2.index);
+    }
+  }
+  // +M3 and +m3 differ by case: the exact name first
+  const exact = Q.CHORDS.indexOf(rest);
+  const type = exact >= 0 ? exact : Q.CHORDS.findIndex((c) => c.toLowerCase() === rest.toLowerCase());
+  if (type < 0) throw bad(L.CHORD, x, `a chord or interval: ${Q.CHORDS.slice(1).join(', ')}; "+8va" / "-8va" adds the root an octave above or below; a voicing: ${Q.VOICINGS.join(', ')}`);
+  return Q.chordValue(type, oct, type ? voicing : 0);
 }
 
 // A notch of a step's value, as a knob turns it (dir +1 / -1): numbers by 1, lists to the next,
@@ -332,8 +348,8 @@ export const OPS = {
   line: '{"op":"line","length":32,"step":"1/16","direction":"forward","shuffle":"58 %","root":"C","scale":"minor","start":1,"offset":0}: its settings',
 };
 
-// One op onto line bytes b (a line made, its lanes read); ctx {machine, from(track, line) -> bytes
-// of another line or null}. Returns how many values changed; throws with a reason.
+// One op onto line bytes b (a line made, its lanes read); ctx {machine, fw, from(track, line) ->
+// bytes of another line or null}. Returns how many values changed; throws with a reason.
 export function applyOp(b, op, ctx) {
   const machine = ctx.machine;
   const hd = Q.readHead(b);
@@ -351,7 +367,7 @@ export function applyOp(b, op, ctx) {
   switch (op.op) {
     case 'set': {
       const l = laneByName(machine, op.lane);
-      const v = parseValue(l.id, op.value, machine);
+      const v = parseValue(l.id, op.value, machine, ctx.fw);
       for (const i of steps()) put(l.id, i, v);
       return n;
     }

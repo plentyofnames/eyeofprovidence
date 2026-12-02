@@ -98,7 +98,7 @@ export function installAdapter(app) {
           'VELO / GATE / DELAY': 'numbers: velocity 0-127 (0 plays nothing); an M303\'s gate 1-119 ticks; delay -60 … +60 ticks (120 a 16th)',
           'ACCENT / GLIDE (SLIDE) / SKIP': 'true or false',
           LENGTH: `a note value (${Q.NOTE_LENS.join(', ')}), 16ths as a number (1.5 = a dotted 16th), or ticks ("130t")`,
-          CHORD: `"maj7", "+5" (an interval), "m7 +8va" / "-8va" (the root an octave up / down too), "no chord"; Plaits Chords: ${Q.PLAITS_CHORDS.join(', ')}, "M7 inv2", "m7 +1oct"`,
+          CHORD: `"maj7", "+5" (an interval), "m7 +8va" / "-8va" (the root an octave up / down too), "no chord"; a voicing after it (0.47): ${Q.VOICINGS.join(', ')} ("maj7 inv 1", "m7 -8va auto"; auto: the inversion moving least from the chord before; open: drop 2; wide: the root and 5th an octave down; PITCH stays the root); Plaits Chords: ${Q.PLAITS_CHORDS.join(', ')}, "M7 inv2", "m7 +1oct"`,
           'CTRL α / β, CC 1-8': '"off", 0-127, "64 glide" (glides to the next step\'s value)',
           'STEP LEN': 'the step\'s length in steps: 0.5, 1, 1.5 … 4',
           RETRIG: 'notes a step (1-8), or {"notes":3,"roll":4,"fade":-2} (a roll over 1-8 steps, fading out -8 … in +8)',
@@ -167,7 +167,7 @@ export function installAdapter(app) {
         ops.forEach((op, i) => {
           const keep = Uint8Array.from(b);
           try {
-            changed += O.applyOp(b, op, { machine: tr.machine, from: (ft, fl) => fromLine(ft, fl, t) });
+            changed += O.applyOp(b, op, { machine: tr.machine, fw: fw(), from: (ft, fl) => fromLine(ft, fl, t) });
           } catch (e) {
             b.set(keep);
             failed.push({ op: i, error: e.message });

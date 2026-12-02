@@ -297,7 +297,7 @@ export class SeqUnit {
       if (a >= off && a < off + src.length) v = (v & 0xFF00) | src[a - off];
       if (a + 1 >= off && a + 1 < off + src.length) v = (v & 0x00FF) | (src[a + 1 - off] << 8);
       v = Q.s16(v);
-      if (!Q.laneValueOk(view[k], v)) return false;
+      if (!Q.laneValueOk(view[k], v, this.fw)) return false;
       next.set(k * Q.STEPS + i, v);
     }
     let last = 0;

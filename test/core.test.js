@@ -1691,6 +1691,30 @@ test("0.46: a line's steps by name (seqops): lanes, words, ops, describe", () =>
   eq(v(Q.LANE.NOTE_LEN, '120t'), 4, 'ticks that are a note value: its code');
   eq(v(Q.LANE.CHORD, 'maj7 +8va'), 11 + 64);
   eq(v(Q.LANE.CHORD, 'M7 inv2', Q.M.PLAITS), 9 + 64, 'Plaits: M7 is not m7');
+  // 0.47: a voicing after the chord, either order with the octave; 0.46 refuses one
+  const w = (x, fw = [0, 47]) => O.parseValue(Q.LANE.CHORD, x, Q.M.GENERIC, fw);
+  eq(w('maj7 inv 1'), 11 + 32 * 3 * 2, 'inv 1: voicing 2');
+  eq(w('maj7 -8va inv2'), 11 + 32 * (1 + 3 * 3));
+  eq(w('m7 auto +8va'), 7 + 32 * (2 + 3 * 1), 'the voicing before the octave');
+  eq(w('7 drop 2'), 9 + 32 * 3 * 5, 'drop 2: open');
+  eq(w('7 drop 2&4'), 9 + 32 * 3 * 6, 'drop 2&4: wide');
+  eq(w('+5 wide'), 19 + 32 * 3 * 6, 'an interval');
+  eq(w('+M3'), 16, '+M3 is not +m3');
+  eq(w('+m3'), 15);
+  eq(w('maj7 close'), 11);
+  eq(w('maj7 +8va wide'), 651, 'the most a voicing makes below 671');
+  eq(Q.chordLabel(651), 'maj7 +8va wide');
+  eq(Q.chordLabel(11 + 32 * 3), 'maj7 auto');
+  eq(Q.chordLabel(11 + 64), 'maj7 +8va', 'close: as before');
+  for (const x of ['maj7 inv 3', 'dim -8va open', 'm7b5 +8va auto', '+M7 wide']) eq(Q.chordLabel(w(x)), x, `${x}: back the same`);
+  let refused = '';
+  try { w('maj7 inv 1', [0, 46]); } catch (e) { refused = e.message; }
+  eq(/0\.47/.test(refused), true, 'a voicing on 0.46: refused');
+  eq(w('maj7 +8va', [0, 46]), 75, 'no voicing on 0.46: fine');
+  eq(Q.laneValueOk(Q.LANE.CHORD, 651, [0, 46]), false, '651 past 0.46\'s 639');
+  eq(Q.laneValueOk(Q.LANE.CHORD, 671, [0, 47]) && !Q.laneValueOk(Q.LANE.CHORD, 672, [0, 47]), true, '671 the most');
+  eq(O.nudgeValue(Q.LANE.CHORD, w('maj7 -8va inv 2'), -1, Q.M.GENERIC), w('6 -8va inv 2'), 'a notch: the chord, octave and voicing kept');
+  eq(O.formatValue ? O.formatValue(Q.LANE.CHORD, 651, Q.M.GENERIC) : 'maj7 +8va wide', 'maj7 +8va wide');
   eq(v(Q.LANE.CTRL_A, '64 glide'), 64 + 256);
   eq(v(Q.LANE.CTRL_A, 'off'), 128);
   eq(v(Q.LANE.STEP_LEN, 2.5), 5);

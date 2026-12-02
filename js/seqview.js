@@ -391,7 +391,7 @@ function laneControl(id, v, set, machine) {
   const list = (labels, value, to = (k) => k) => ui.selectField(key, labels.map((label, k) => ({ value: to(k), label })), value, set);
   const tryParse = (x) => {
     try {
-      set(O.parseValue(id, x, machine));
+      set(O.parseValue(id, x, machine, S.seq.fw));
     } catch (e) {
       ctx.say?.(e.message, 'error');
     }
@@ -417,13 +417,14 @@ function laneControl(id, v, set, machine) {
       if (machine === Q.M.PLAITS) {
         const chord = (v % 32) % Q.PLAITS_CHORDS.length;
         const step = Math.min(Math.floor(v / 32), 19);
-        return h('span', { class: 'pair' }, list(Q.PLAITS_CHORDS, chord, (k) => k + 32 * step),
+        return h('span', { class: 'pair' }, list(Q.PLAITS_CHORDS, v, (k) => k + 32 * step),
           ui.selectField(key + 'i', range(0, 20).map((k) => ({ value: chord + 32 * k, label: k ? Q.plaitsLabel(chord + 32 * k).replace(/^\S+\s*/, '') : 'root' })), v, set));
       }
-      const type = (v % 32) % Q.CHORDS.length;
-      const oct = Math.floor(v / 32);
-      return h('span', { class: 'pair' }, list(Q.CHORDS, type, (k) => k + 32 * oct),
-        ui.selectField(key + 'o', [{ value: type, label: '–' }, { value: type + 32, label: '−8va' }, { value: type + 64, label: '+8va' }], v, set));
+      // the chord, its root doubled, its voicing (0.47; the unit's CHORD pressed again)
+      const { type, oct, voicing } = Q.chordParts(v);
+      return h('span', { class: 'pair' }, list(Q.CHORDS, v, (k) => Q.chordValue(k, oct, voicing)),
+        ui.selectField(key + 'o', ['–', '−8va', '+8va'].map((label, o) => ({ value: Q.chordValue(type, o, voicing), label })), v, set),
+        has(Q.VOICINGS_SINCE) && type ? ui.selectField(key + 'v', Q.VOICINGS.map((label, k) => ({ value: Q.chordValue(type, oct, k), label })), v, set) : null);
     }
     case L.STEP_LEN: return ui.selectField(key, range(1, 9).map((hs) => ({ value: hs === 2 ? 0 : hs, label: `${hs / 2} step${hs === 2 ? '' : 's'}` })), v, set);
     case L.RETRIG: {
