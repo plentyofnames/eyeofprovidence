@@ -555,15 +555,63 @@ export function newLine(machine) {
   return makeLine({ engine, unsaved: 1, filled: 0 }, view.map((id) => [id, []]));
 }
 // A line as a line of `engine` (ENGINE) holds it, as the unit carries one over to another engine
-// (0.21), in space 6's order for its kind (a WRITE's lanes go by place, NOTE_VIEW or CC_VIEW): its
-// settings as they are; each lane with the steps of the lane of the same id, or at its default.
+// when it loads it (project.c carry_over_to), in space 6's order for its kind (a WRITE's lanes go
+// by place, NOTE_VIEW or CC_VIEW): its settings as they are; each lane with the steps of the lane
+// of the same id, or at its default; then, between the m303 and the zaq, each step's feel worked
+// out where the other engine's lanes are at their defaults (0.21, zaq.c): m303 -> zaq an accent
+// velocity 127, a slide a note into the next step, the gate the nearest note length; zaq -> m303
+// a velocity past 100 an accent, a note longer than its step a slide, a shorter one the gate. A CC
+// line onto a note track counts as an m303 line; a note line onto a CC track keeps what it has.
 export function lineAs(b, engine) {
   const hd = readHead(b);
   const view = engine === ENGINE.CC ? CC_VIEW : NOTE_VIEW;
-  return makeLine({ ...hd, engine, unsaved: hd.unsaved ? 1 : 0 }, view.map((id) => {
+  const lanes = new Map(view.map((id) => {
     const k = laneOf(b, id);
-    return [id, k < 0 ? [] : Array.from(readLane(b, k))];
+    return [id, k < 0 ? Array.from({ length: STEPS }, () => LANE_DEFAULT[id] ?? 0) : Array.from(readLane(b, k))];
   }));
+  const from = hd.engine === ENGINE.CC ? ENGINE.M303 : hd.engine;
+  if (engine !== ENGINE.CC && from !== engine) carryOver(lanes, engine, hd.step);
+  return makeLine({ ...hd, engine, unsaved: hd.unsaved ? 1 : 0 }, view.map((id) => [id, lanes.get(id)]));
+}
+
+// ---- the m303 <-> zaq carry-over (zaq.c zaq_from_m303, zaq_to_m303), on lanes by id
+
+const DIVIDER_TICKS = [120, 40, 60, 80, 160, 240, 320, 480, 960, 1920]; // seq.c seq_divider_ticks, a line's step
+const ZAQ_VEL = 100;
+const ZAQ_LEN = 2; // a 32nd
+const M303_GATE = 70;
+const M303_GATE_MAX = 119;
+const M303_OVERLAP = 20;
+// a step's length in ticks: the line's step, times its STEP LEN in half steps (0: a whole one)
+const stepTicks = (step, halves) => (DIVIDER_TICKS[step < DIVIDER_TICKS.length ? step : 0] * (halves >= 1 && halves <= 8 ? halves : 2)) / 2;
+const lenNearest = (ticks) => NOTE_LEN_TICKS.reduce((best, x, k) => (Math.abs(x - ticks) < Math.abs(NOTE_LEN_TICKS[best] - ticks) ? k : best), 0); // the shorter on a tie
+function lenAtLeast(ticks) { // four bars at most
+  const k = NOTE_LEN_TICKS.findIndex((x) => x >= ticks);
+  return k < 0 ? NOTE_LEN_TICKS.length - 1 : k;
+}
+function carryOver(lanes, engine, step) {
+  const L = LANE;
+  const acc = lanes.get(L.ACCENT);
+  const sl = lanes.get(L.SLIDE);
+  const gt = lanes.get(L.GATE);
+  const vel = lanes.get(L.VELO);
+  const nl = lanes.get(L.NOTE_LEN);
+  const ch = lanes.get(L.CHORD);
+  const sh = lanes.get(L.STEP_LEN);
+  for (let i = 0; i < STEPS; i++) {
+    const st = stepTicks(step, sh[i]);
+    if (engine === ENGINE.ZAQ) {
+      if (vel[i] !== ZAQ_VEL || nl[i] !== ZAQ_LEN || ch[i] !== 0) continue; // the zaq's own values: kept
+      vel[i] = acc[i] ? 127 : ZAQ_VEL;
+      nl[i] = sl[i] ? lenAtLeast(st + M303_OVERLAP) : lenNearest(Math.floor(((gt[i] > 0 ? gt[i] : 1) * st) / 120));
+    } else {
+      if (acc[i] || sl[i] || gt[i] !== M303_GATE) continue; // the m303's own values: kept
+      const len = noteLenTicks(nl[i]);
+      acc[i] = vel[i] > ZAQ_VEL ? 1 : 0;
+      if (len > st) sl[i] = 1;
+      else if (nl[i] !== ZAQ_LEN) gt[i] = Math.min(M303_GATE_MAX, Math.max(1, Math.floor((len * 120) / (st || 1))));
+    }
+  }
 }
 export const inLoop = (h, i) => (i - h.start + STEPS) % STEPS < h.length;
 

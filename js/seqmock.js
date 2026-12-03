@@ -78,17 +78,28 @@ export class SeqUnit {
     }
     if (space === Q.SP.ARRS) return this.arrs.slice(addr, addr + len);
     const out = new Uint8Array(len);
+    let at = -1;
+    let l = null;
     for (let k = 0; k < len; k++) {
       const a = addr + k;
-      out[k] = this.lineBytes(Math.floor(a / Q.LINE_SIZE))[a % Q.LINE_SIZE];
+      if (Math.floor(a / Q.LINE_SIZE) !== at) l = this.lineBytes((at = Math.floor(a / Q.LINE_SIZE)));
+      out[k] = l[a % Q.LINE_SIZE];
     }
     return out;
   }
+  // A line as the unit shows it (0.46 on): in view, and carried over to its track's engine as the
+  // unit loads it (project.c fetch: m303 <-> zaq, to and from CC, Q.lineAs); the one stored stays
+  // as it is until written (an edit saves it as loaded). A track off keeps the engine under it.
   lineBytes(i) {
     const l = this.lines.get(i);
     if (!l) return this._empty ??= Q.emptyLine();
     if (this.has(46) && !l.viewed) this.lines.set(i, SeqUnit.inView(l));
-    return this.lines.get(i);
+    const v = this.lines.get(i);
+    const m = this.proj[Q.trackAddr(Math.floor(i / Q.LINES)) + Q.T.MACHINE];
+    if (!this.has(46) || m === Q.M.OFF || v[Q.L.ENGINE] === Q.engineOf(m)) return v;
+    const c = Q.lineAs(v, Q.engineOf(m));
+    c.viewed = true;
+    return c;
   }
   // A line as 0.46 reads it: its lanes in the fixed order of its kind, each at its default when
   // the line doesn't hold it
@@ -132,6 +143,7 @@ export class SeqUnit {
       }
       const l = this.has(46) && this.lines.has(i) ? this.lineBytes(i) : this.lines.get(i);
       if (!l || (!this.has(46) && addr + len > at + Q.LANES_AT)) return 1; // an empty one; before 0.46 the lanes
+      if (this.lines.get(i) !== l) this.lines.set(i, l); // carried over: written, it's kept so
       line = [l, Uint8Array.from(l)];
       this._writeLine(l, addr - at, data);
       if (addr + len > at + Q.LANES_AT && !this._writeSteps(l, addr - at, data)) return 1;

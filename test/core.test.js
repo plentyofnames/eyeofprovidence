@@ -1967,6 +1967,67 @@ test('copy: a line as a line of another engine keeps the lanes of the same id, t
   eq(json([Q.laneOf(fixed, L.MUTE), Q.laneOf(fixed, L.VELO), Q.readLane(fixed, Q.laneOf(fixed, L.VELO))[0]]), json([0, Q.NOTE_VIEW.indexOf(L.VELO), 90]), "lanes in another order: put in the view's by id");
 });
 
+test('copy: an M303 line as a zaq line and back, carried over as the unit does (project.c carry_over_to)', () => {
+  const L = Q.LANE;
+  const lane = (b, id) => [...Q.readLane(b, Q.laneOf(b, id))].slice(0, 6);
+  // steps: an accent; a slide; LENGTH 30; nothing; LENGTH 70 over two steps; VELO and LENGTH set
+  const m303 = Q.makeLine({ engine: 0, step: 0 }, Q.NOTE_VIEW.map((id) => [id,
+    id === L.ACCENT ? [1] : id === L.SLIDE ? [0, 1] : id === L.GATE ? [70, 70, 30, 70, 70, 70] : id === L.STEP_LEN ? [0, 0, 0, 0, 4]
+      : id === L.VELO ? [100, 100, 100, 100, 100, 90] : []]));
+  const zaq = Q.lineAs(m303, Q.ENGINE.ZAQ);
+  eq(json(lane(zaq, L.VELO)), '[127,100,100,100,100,90]', 'the accent: velocity 127; a velocity set: kept');
+  eq(json(lane(zaq, L.NOTE_LEN)), '[2,5,0,2,4,2]', 'LENGTH 70: a 32nd; a slide past the step; 30 the nearer, the shorter; 70 over two steps an 8th');
+  const back = Q.lineAs(zaq, Q.ENGINE.M303);
+  for (const id of [L.ACCENT, L.SLIDE]) eq(json(lane(back, id)), json(lane(m303, id)), `back: lane ${id} as it was`);
+  eq(json(lane(back, L.GATE)), '[70,70,30,70,60,70]', 'back: LENGTH as it was, but the 8th over two steps: 60, as the unit has it');
+
+  const z = Q.makeLine({ engine: 1, step: 0 }, Q.NOTE_VIEW.map((id) => [id,
+    id === L.VELO ? [127, 100, 100, 90, 100] : id === L.NOTE_LEN ? [2, 8, 0, 2, 4] : id === L.ACCENT ? [0, 0, 0, 0, 1] : []]));
+  const m = Q.lineAs(z, Q.ENGINE.M303);
+  eq(json(lane(m, L.ACCENT)), '[1,0,0,0,1,0]', 'past velocity 100: an accent');
+  eq(json(lane(m, L.SLIDE)), '[0,1,0,0,0,0]', 'longer than the step: a slide');
+  eq(json(lane(m, L.GATE)), '[70,70,20,70,70,70]', 'shorter: LENGTH by the step; a 32nd and an accent set: kept');
+  const eighth = Q.lineAs(Q.makeLine({ engine: 1, step: 5 }, Q.NOTE_VIEW.map((id) => [id, id === L.NOTE_LEN ? [0, 6] : []])), Q.ENGINE.M303);
+  eq(json(lane(eighth, L.GATE).slice(0, 2)), '[10,119]', 'a line of 8ths: half that; a step long at most 119');
+});
+
+test('a machine of another engine: its lines read again, carried over as the unit loads them; the unit keeps them until edited', async () => {
+  const fw = [0, 49];
+  const L = Q.LANE;
+  const mock = new MockBcr32(demoImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
+  const dev = connect(mock);
+  const st = new SeqStore();
+  st.connected(fw);
+  await st.readAll(dev);
+  await st.readHeads(dev, 0);
+  await st.readLine(dev, 0, 0, true);
+  const was = st.peek(0, 0).img;
+  eq(was[Q.L.ENGINE], 0, 'track 1\'s T1-1: an M303 line');
+  const accents = [...Q.readLane(was, Q.laneOf(was, L.ACCENT))].flatMap((a, i) => (a ? [i] : []));
+  assert(accents.length > 1, 'with accents');
+
+  Q.setTrack(st.proj.img, 0, 'machine', Q.M.TD3);
+  await st.send(dev);
+  assert(!st.peek(0, 0).stale && st.trackState(0) === 'read', 'a TD-3: the same engine, nothing read again');
+
+  Q.setTrack(st.proj.img, 0, 'machine', Q.M.GENERIC);
+  await st.send(dev);
+  assert(st.peek(0, 0).stale && st.trackState(0) === 'stale', 'a Generic: track 1\'s lines read again when shown');
+  await st.readHeads(dev, 0);
+  await st.readLine(dev, 0, 0, true);
+  const now = st.peek(0, 0).img;
+  eq(now[Q.L.ENGINE], 1, 'read again: a zaq line');
+  eq(json(accents.map((i) => Q.readLane(now, Q.laneOf(now, L.VELO))[i])), json(accents.map(() => 127)), 'its accents: velocity 127');
+  eq(mock.seq.lines.get(0)[Q.L.ENGINE], 0, 'the unit: as it was, until edited');
+  eq(st.dirtyBytes(), 0, 'nothing to send');
+
+  mock.seq.proj[Q.trackAddr(0) + Q.T.MACHINE] = Q.M.M303; // back on the unit
+  eq(await st.refresh(dev, { t: 0, n: 0, own: false }), 'project');
+  eq(st.peek(0, 0).img[Q.L.ENGINE], 0, 'changed on the unit: the line in view read again, an M303 line');
+  eq(st.trackState(0), 'stale', 'the other lines when shown');
+  dev.close();
+});
+
 test('copy from a project file: a line onto another track as a line of its machine; a whole track with its settings and lines; undo', async () => {
   const fw = [0, 48];
   const L = Q.LANE;
@@ -2002,7 +2063,8 @@ test('copy from a project file: a line onto another track as a line of its machi
   const m303 = file.seq.lines.get(0);
   eq(one[Q.L.ENGINE], 1, 'track 1\'s T1-1: a zaq line still');
   eqBytes(one.subarray(Q.L.LENGTH, Q.L.LANES), m303.subarray(Q.L.LENGTH, Q.L.LANES), 'the M303 line\'s settings');
-  eqBytes(one.subarray(Q.LANES_AT, Q.LANES_END), m303.subarray(Q.LANES_AT, Q.LANES_END), 'its steps');
+  eqBytes(one.subarray(Q.LANES_AT, Q.LANES_END), Q.lineAs(m303, 1).subarray(Q.LANES_AT, Q.LANES_END), 'its steps, carried over');
+  eq(json([0, 1, 4].map((i) => Q.readLane(one, Q.laneOf(one, L.VELO))[i])), '[127,100,127]', 'its accents: velocity 127, as the unit carries them over');
   const made = u.lineBytes(Q.lineIndex(6, 1));
   const ccl = file.seq.lines.get(256);
   eq(made[Q.L.ENGINE], 1, 'track 7\'s T1-2 made a zaq line');

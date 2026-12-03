@@ -159,6 +159,23 @@ export class SeqStore {
     for (const t of this.tracks.keys()) this.tracks.set(t, why);
     for (const r of this.lines.values()) r.stale = r.lanesStale = true;
   }
+  // Track t's lines read are to read again when shown
+  staleTrack(t) {
+    if (this.tracks.has(t)) this.tracks.set(t, 'stale');
+    for (const r of this.lines.values()) if (r.t === t) r.stale = r.lanesStale = true;
+  }
+  // The tracks whose lines the unit shows otherwise since space 4 was `was`: a machine of another
+  // engine (it carries each line over as it loads it: m303 <-> zaq, to and from CC), or to or from
+  // off (the engine under it isn't shown)
+  static engineMoved(was, now) {
+    const out = [];
+    for (let t = 0; t < Q.TRACKS; t++) {
+      const a = was[Q.trackAddr(t) + Q.T.MACHINE];
+      const b = now[Q.trackAddr(t) + Q.T.MACHINE];
+      if (a !== b && (a === Q.M.OFF || b === Q.M.OFF || Q.engineOf(a) !== Q.engineOf(b))) out.push(t);
+    }
+    return out;
+  }
 
   // A line's head, and its steps once they're read (an edit can touch them from 0.46)
   regions() {
@@ -559,6 +576,7 @@ export class SeqStore {
       this.markLines('stale');
       if (t !== null && this.tracks.has(t)) await this.readHeads(dev, t);
     }
+    for (const k of SeqStore.engineMoved(was, now)) this.staleTrack(k); // a machine changed there
     if (t !== null) {
       const playing = now[Q.trackAddr(t) + Q.T.PLAYING];
       for (const k of new Set([n, playing])) if (this.peek(t, k)?.head) await this.readLine(dev, t, k, k === n);
@@ -579,6 +597,7 @@ export class SeqStore {
     const done = [];
     const refused = [];
     const dropped = new Set(); // the lines refused
+    const was = this.proj.dev && Uint8Array.from(this.proj.dev); // a machine changed: its lines read again
     let err = null;
     const queue = this.chunks();
     while (queue.length) {
@@ -647,6 +666,7 @@ export class SeqStore {
     } catch (e) {
       err ??= e;
     }
+    if (was) for (const t of SeqStore.engineMoved(was, this.proj.dev)) this.staleTrack(t);
     if (err) throw err;
     return { sent: SeqStore.describe(done), refused, notTaken: [...new Set(done.filter((c) => !c.remade).flatMap((c) => SeqStore.names(c, true)))] };
   }
