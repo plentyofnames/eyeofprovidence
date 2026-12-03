@@ -23,8 +23,10 @@ import { Device as Ec4Device } from '../js/ec4/device.js';
 import { MockDevice as MockEc4 } from '../js/ec4/mock.js';
 import { portPairs, BCR32_NAME, EC4_NAME } from '../js/midi.js';
 import { containerFromImage } from '../js/ec4/syx.js';
+import { stamped, modules } from '../tools/stamp.js';
 
 const tests = [];
+let LOAD = null; // runTests' load(path), for the tests that read the editor's own files
 const test = (name, fn) => tests.push({ name, fn });
 function assert(cond, msg = 'assertion failed') {
   if (!cond) throw new Error(msg);
@@ -2151,8 +2153,19 @@ test('0.49: the unit\'s projects: a file to the unit through a view, copied, loa
   eq(cur.name, `Project ${list.projects.length - 1}`, 'each named after the one before: Project 2, 3, ...');
 });
 
-// load(path) returns a file's bytes, or null (for optional local files; none needed now).
+// index.html asks for each file by its hash, so a deploy never mixes a cached old file with new ones
+test('index.html: every file stamped with its hash', async () => {
+  const html = new TextDecoder().decode(await LOAD('index.html'));
+  const mods = await modules(LOAD);
+  for (const p of ['js/app.js', 'js/proto.js', 'js/unit.js', 'js/ec4/proto.js']) assert(mods.has(p), `${p} reached from js/app.js`);
+  const out = await stamped(html, LOAD);
+  assert(out === html, 'a stamp is out of date: deno run --allow-read --allow-write tools/stamp.js, then rebuild studio.html');
+  for (const p of mods.keys()) assert(html.includes(`"./${p}": "./${p}?v=`), `${p} in the import map`);
+});
+
+// load(path) returns a file's bytes from the editor's root, or null.
 export async function runTests(load, report = console.log) {
+  LOAD = load;
   let failed = 0;
   let passed = 0;
   for (const t of tests) {
