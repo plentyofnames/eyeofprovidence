@@ -26,6 +26,8 @@ export const CMD = {
   TOUCH: 0x33,
   TRACKS: 0x35, // the tracks (space 3) changed: 35 counter (firmware 0.29 on)
   SEQ: 0x37, // the sequencer (spaces 4-6) changed on the unit: 37 counter (0.39 on)
+  PROJECT: 0x50, // the unit's projects: 50 op n arg -> 51 op status n (0.49 on)
+  PROJECT_DONE: 0x51,
   ERROR: 0x7F,
 };
 
@@ -40,9 +42,31 @@ export const ERR = {
 };
 export const ERR_STORE = 4;
 
-export const SPACE = { INTERNAL: 0, FLASH: 1, CONTROLLER: 2, TRACKS: 3, PROJECT: 4, ARRS: 5, LINES: 6 };
+export const SPACE = { INTERNAL: 0, FLASH: 1, CONTROLLER: 2, TRACKS: 3, PROJECT: 4, ARRS: 5, LINES: 6, UNIT: 7 };
+
+// Space 7 (0.49): the unit's projects. 0x00 version 1, 0x01 how many (16), 0x02 the one playing,
+// 0x03 it has unsaved edits, 0x04 running, 0x05 bytes a project (32), 0x06 a name's (16), 0x08
+// the free bytes, 0x0C the room (LE32); project n at 0x20 + 32 n: [0] there, [1..3] its bytes
+// (LE24), [16..31] its name (0-padded). A WRITE of a name renames it, or makes an empty one.
+export const UNIT = { AT: 0x20, ONE: 32, NAME: 16, NAME_LEN: 16, COUNT: 16 };
+UNIT.LEN = UNIT.AT + UNIT.ONE * UNIT.COUNT;
+// Project n's spaces 4-6 as saved, while another plays (0.49): 0x40 + 4 n + (s - 4); n the one
+// playing: its live spaces
+export const SPACE_VIEW = 0x40;
+export const viewSpace = (n, s) => SPACE_VIEW + 4 * n + (s - SPACE.PROJECT);
+export const viewOf = (space) => (space >= SPACE_VIEW && space < SPACE_VIEW + 4 * UNIT.COUNT && (space & 3) < 3
+  ? { n: (space - SPACE_VIEW) >> 2, s: SPACE.PROJECT + (space & 3) } : null);
+
 // The bytes a space holds, for the ones a host writes: the controller and the sequencer (0.39 on)
-export const SPACE_SIZE = { 2: 4096, 4: 0x300, 5: 4096, 6: 16 * 64 * 0x800 };
+export const SPACE_SIZE = { 2: 4096, 4: 0x300, 5: 4096, 6: 16 * 64 * 0x800, 7: UNIT.LEN };
+export const spaceSize = (space) => SPACE_SIZE[space] ?? SPACE_SIZE[viewOf(space)?.s];
+
+// 50 op n arg (0.49): what it does, and what 51 says
+export const PROJECT_OP = { LOAD: 1, SAVE_AS: 2, DELETE: 3, COPY: 4 };
+export const PROJECT_LOAD = { ASK: 0, SAVE: 1, LOSE: 2 }; // LOAD's arg: with unsaved edits
+export const PROJECT_NEW = 0x7F; // SAVE_AS's n: a new one
+export const PROJECT_STATUS = { DONE: 0, UNSAVED: 1, PLAYING: 2, RANGE: 3, FULL: 4, FLASH: 5, OP: 6 };
+export const PROJECT_STATUS_TEXT = { 1: 'unsaved edits', 2: 'stop first', 3: 'no such project', 4: 'FULL', 5: 'flash error', 6: 'unknown' };
 export const TRACKS_LEN = 272; // space 3: a 16-byte head, 16 bytes a track (docs/controller-protocol.md)
 
 // WRITE's reply status (13 space addr status).
@@ -156,6 +180,7 @@ export const host = {
   select: (page) => frame(CMD.SELECT, [page & 0x7F]),
   reload: () => frame(CMD.RELOAD),
   save: () => frame(CMD.SAVE),
+  project: (op, n, arg = 0) => frame(CMD.PROJECT, [op & 0x7F, n & 0x7F, arg & 0x7F]),
   touchEvents: (on) => frame(CMD.TOUCH_EVENTS, [on ? 1 : 0]),
   text: (kind, first, texts) => frame(CMD.TEXT, [kind & 0x7F, first & 0x7F, texts.length & 0x7F, ...textChars(texts)]),
   textClear: () => frame(CMD.TEXT_CLEAR),
@@ -176,6 +201,7 @@ export const device = {
   seq: (counter) => frame(CMD.SEQ, [counter & 0x7F]),
   error: (cmd, code) => frame(CMD.ERROR, [cmd & 0x7F, code & 0x7F]),
   saved: () => frame(CMD.SAVED),
+  projectDone: (op, status, n) => frame(CMD.PROJECT_DONE, [op & 0x7F, status & 0x7F, n & 0x7F]),
 };
 
 // Decodes a device -> host message. Returns null if it isn't one of ours.
@@ -217,6 +243,9 @@ export function decodeReply(msg) {
       return { type: 'tracks', counter: body[0] };
     case CMD.SAVED:
       return { type: 'saved' };
+    case CMD.PROJECT_DONE:
+      if (body.length < 3) return bad('short PROJECT reply');
+      return { type: 'project', op: body[0], status: body[1], n: body[2] };
     case CMD.SEQ:
       if (body.length < 1) return bad('short SEQ');
       return { type: 'seq', counter: body[0] };
@@ -244,6 +273,8 @@ export function decodeCommand(msg) {
     case CMD.SAVE:
     case CMD.TEXT_CLEAR:
       return body.length ? { ...r, error: 1 } : r;
+    case CMD.PROJECT:
+      return body.length === 3 ? { ...r, op: body[0], n: body[1], arg: body[2] } : { ...r, error: 1 };
     case CMD.READ:
       if (body.length !== 8) return { ...r, error: 1 };
       return { ...r, space: body[0], addr: decodeNum(body, 1, ADDR_GROUPS), len: decodeNum(body, 6, LEN_GROUPS) };
@@ -286,6 +317,8 @@ export function decodeCommand(msg) {
   }
 }
 
+const projectOpName = (op) => ['?', 'LOAD', 'SAVE AS', 'DELETE', 'COPY'][op] ?? 'op ' + op;
+
 // One-line descriptions for the protocol log.
 const a16 = (v) => '0x' + v.toString(16).toUpperCase().padStart(4, '0');
 export function describeReply(r) {
@@ -306,6 +339,8 @@ export function describeReply(r) {
       return `SEQUENCER changed (${r.counter})`;
     case 'saved':
       return 'SAVED (the project is in flash)';
+    case 'project':
+      return `PROJECT ${projectOpName(r.op)} done: ${r.status ? PROJECT_STATUS_TEXT[r.status] ?? 'status ' + r.status : 'ok'}, project ${r.n + 1}`;
     case 'event':
       return 'EVENT (raw)';
     case 'error':
@@ -332,6 +367,8 @@ export function describeCommand(msg) {
       return `TOUCH_EVENTS ${c.on ? 'on' : 'off'}`;
     case CMD.EDIT:
       return `EDIT page ${c.page + 1} cell ${c.cell}`;
+    case CMD.PROJECT:
+      return `PROJECT ${projectOpName(c.op)} ${c.n === PROJECT_NEW ? 'new' : c.n + 1}${c.op === PROJECT_OP.COPY ? ' to ' + (c.arg + 1) : c.op === PROJECT_OP.LOAD && c.arg ? (c.arg === 1 ? ', save first' : ', lose edits') : ''}`;
     case CMD.TEXT:
       return `TEXT kind ${c.kind} cells ${c.first}+${c.count}`;
     default:

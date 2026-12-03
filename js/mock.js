@@ -5,9 +5,9 @@
 // in view changes nothing (0.24: its EDITs stay). One request at a time: a request that arrives
 // while one is being handled is answered 7F cmd 03 (busy).
 
-import { CMD, SPACE, MAX_CHUNK, TRACKS_LEN, WRITE_STATUS, device as reply, decodeCommand } from './proto.js';
+import { CMD, SPACE, MAX_CHUNK, TRACKS_LEN, WRITE_STATUS, device as reply, decodeCommand, viewOf } from './proto.js';
 import * as M from './model.js';
-import { SeqUnit } from './seqmock.js';
+import { SeqUnit, SeqProjects } from './seqmock.js';
 
 const MODE = { SEQUENCER: 0, CONTROLLER: 1 };
 
@@ -26,7 +26,7 @@ export class MockBcr32 {
   // speed 'usb' = a few ms per message (scaled by timeScale), 'fast' = no delays.
   // seq: the sequencer (seqmock.js) a unit with 0.39 or later answers spaces 4-6 from; a fresh one
   // if none is given. It takes fw too: what that firmware lacks, it ignores.
-  constructor(image = M.blankImage(), { fw = [0, 23], speed = 'usb', timeScale = 1, seq = null } = {}) {
+  constructor(image = M.blankImage(), { fw = [0, 23], speed = 'usb', timeScale = 1, seq = null, projects = null } = {}) {
     this.store = Uint8Array.from(image); // what survives a power-off
     this.ram = Uint8Array.from(image); // what READ and WRITE see
     this.live = Uint8Array.from(image); // what the controller plays (RELOAD)
@@ -41,6 +41,12 @@ export class MockBcr32 {
     if (this.seq) {
       this.seq.fw = fw;
       this.seq.onChange = () => this._seqChanged();
+    }
+    // 0.49: the unit's projects (space 7, the view spaces, 50); projects: as SeqProjects.toJSON gave them
+    const has49 = this.seq && (fw[0] > 0 || fw[1] >= 49);
+    this.projects = has49 ? (projects ? SeqProjects.fromJSON(projects, this.seq) : new SeqProjects(this.seq)) : null;
+    if (this.projects) {
+      this.projects.onUpdate = () => this._updated('seq');
     }
     this.seqSent = -Infinity; // when the last 37 went out
     this.seqTimer = 0;
@@ -138,7 +144,7 @@ export class MockBcr32 {
     if (c.error) return err(c.error);
     // IDENTIFY, a backup's or the tracks' READ and a refused WRITE elsewhere leave the FH-2 sync on
     // (and SAVE, 0.48)
-    const seqSave = c.cmd === CMD.SAVE && this.seq && this.seq.has(48);
+    const seqSave = (c.cmd === CMD.SAVE && this.seq && this.seq.has(48)) || (c.cmd === CMD.PROJECT && !!this.projects);
     if (c.cmd !== CMD.IDENTIFY && !seqSave && !((c.cmd === CMD.READ || c.cmd === CMD.WRITE) && c.space !== SPACE.CONTROLLER)) this.syncOff = true;
     switch (c.cmd) {
       case CMD.IDENTIFY: {
@@ -159,6 +165,13 @@ export class MockBcr32 {
         } else if (this.seq && c.space >= SPACE.PROJECT && c.space <= SPACE.LINES) {
           data = this.seq.read(c.space, c.addr, c.len);
           if (!data) return err(2);
+        } else if (this.projects && c.space === SPACE.UNIT) {
+          data = this.projects.readUnit(c.addr, c.len);
+          if (!data) return err(2);
+        } else if (this.projects && viewOf(c.space)) {
+          const v = viewOf(c.space);
+          data = this.projects.view(v.n)?.read(v.s, c.addr, c.len);
+          if (!data) return err(2);
         } else return err(2);
         this.stats.reads++;
         const msg = reply.readReply(c.space, c.addr, data);
@@ -171,11 +184,14 @@ export class MockBcr32 {
       }
       case CMD.WRITE: {
         let status = c.status ?? WRITE_STATUS.OK;
-        const seq = this.seq && c.space >= SPACE.PROJECT && c.space <= SPACE.LINES;
+        const v = this.projects ? viewOf(c.space) : null;
+        const unit = !!this.projects && c.space === SPACE.UNIT;
+        const seq = (this.seq && c.space >= SPACE.PROJECT && c.space <= SPACE.LINES) || !!v || unit;
         if (!status && !seq && (c.space !== SPACE.CONTROLLER || c.addr + c.len > M.SIZE)) status = WRITE_STATUS.RANGE;
         if (!status && this.faults.writeStatus) status = this.faults.writeStatus;
         if (!status && seq) {
-          status = this.seq.write(c.space, c.addr, c.data); // the sequencer's rules (seqmock.js)
+          // the sequencer's rules (seqmock.js): the live one, another project's saved one, the names
+          status = unit ? this.projects.writeUnit(c.addr, c.data) : v ? this.projects.viewWrite(v.n, v.s, c.addr, c.data) : this.seq.write(c.space, c.addr, c.data);
           if (!status) {
             this.stats.writes++;
             this.stats.bytesWritten += c.len;
@@ -215,6 +231,12 @@ export class MockBcr32 {
         if (this.seq.save()) return this._reply(reply.error(CMD.SAVE, 4), 20);
         this._updated('seq');
         return this._reply(reply.saved(), 20);
+      case CMD.PROJECT: { // 0.49: a project loaded, saved as, deleted or copied; before, unknown
+        if (!this.projects) return err(5);
+        const r = this.projects.op(c.op, c.n, c.arg);
+        this._updated('seq');
+        return this._reply(reply.projectDone(c.op, r.status, r.n), r.status ? 2 : 20);
+      }
       case CMD.TOUCH_EVENTS:
         this.touchOn = c.on;
         this._updated('touch');

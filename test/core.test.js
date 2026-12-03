@@ -14,6 +14,7 @@ import * as O from '../js/seqops.js';
 import { SeqStore, Region, REMAKE } from '../js/seqstore.js';
 import * as F from '../js/projfile.js';
 import { SeqUnit, freshProject, freshArrs } from '../js/seqmock.js';
+import * as U from '../js/unit.js';
 import * as I from '../js/import.js';
 import * as B from '../js/bulk.js';
 import { LiveLink } from '../js/live.js';
@@ -2029,6 +2030,125 @@ test('copy from a project file: a line onto another track as a line of its machi
   eq(json([...u.lines.keys()].filter((i) => Math.floor(i / Q.LINES) === 6)), '[]', 'track 7: no lines');
   await st.readEverything(dev);
   eq(st.dirtyBytes(), 0, 'read again: nothing to send');
+});
+
+// ---------------------------------------------------------------- the unit's projects (0.49)
+
+test('0.49 protocol: 50 and 51, the view spaces, space 7\'s names', () => {
+  const c = P.decodeCommand(P.host.project(P.PROJECT_OP.COPY, 3, 9));
+  eq(json([c.cmd, c.op, c.n, c.arg]), json([0x50, 4, 3, 9]), '50 4 3 9');
+  eq(P.decodeCommand(P.frame(P.CMD.PROJECT, [1, 2])).error, 1, 'two bytes: a format error');
+  const r = P.decodeReply(P.device.projectDone(2, 0, 9));
+  eq(json([r.type, r.op, r.status, r.n]), json(['project', 2, 0, 9]), '51 2 0 9');
+  eq(P.viewSpace(3, 5), 0x4D, 'project 4\'s space 5');
+  eq(json(P.viewOf(0x4D)), json({ n: 3, s: 5 }), 'and back');
+  eq(P.viewOf(0x43), null, '0x43: no space');
+  eq(P.viewOf(6), null, 'the live spaces aren\'t views');
+  eq(P.spaceSize(P.viewSpace(15, 6)), P.SPACE_SIZE[6], 'a view\'s size: its space\'s');
+  eq(P.spaceSize(7), 0x220, 'space 7: 0x220 bytes');
+  eq(U.cleanName('  Song\t1 '), 'Song1', 'a name cleaned');
+  eq(U.cleanName('   '), null, 'no name');
+  eq(U.newName(['Song', 'Song 2'], 'Song 2'), 'Song 3', 'the next number');
+  eq(U.newName([], 'Sixteen chars ab'), 'Sixteen chars 2', 'cut to fit 16');
+  const b = new Uint8Array(0x220);
+  b.set([1, 16, 1, 1, 0, 32, 16], 0);
+  b.set([0x10, 0x27, 0, 0], 8);
+  b.set([0x20, 0xDD, 2, 0], 12);
+  b.set([1, 0x34, 0x12, 0], 0x40);
+  b.set([...'Bass'].map((ch) => ch.charCodeAt(0)), 0x50);
+  const u = U.parseUnit(b);
+  eq(json([u.num, u.unsaved, u.running, u.free, u.room]), json([1, true, false, 10000, 187680]), 'the head');
+  eq(json(u.projects), json([{ n: 1, name: 'Bass', bytes: 0x1234 }]), 'project 2, Bass');
+});
+
+test('0.49: the unit\'s projects: a file to the unit through a view, copied, loaded (asked, saved, lost), deleted, renamed, FULL', async () => {
+  const fw = [0, 49];
+  const mock = new MockBcr32(M.blankImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
+  const dev = connect(mock);
+  let list = await U.readUnit(dev);
+  eq(json([list.num, list.projects.map((p) => p.name)]), json([0, ['Project 1']]), 'one project, playing');
+  assert(list.free > 0 && list.free < list.room, 'room used, room free');
+  const a = new SeqStore();
+  a.connected(fw);
+  await a.readEverything(dev);
+  const file = F.decode(F.encode({ name: 'demo', fw, seq: a.projectData() }));
+
+  // To unit: named (an empty project), then sent through its view; the one playing untouched
+  const counter = mock.seq.counter;
+  await U.rename(dev, 1, 'Demo copy');
+  const st = new SeqStore();
+  st.connected(fw);
+  const v = new U.ViewDevice(dev, 1);
+  await st.readEverything(v);
+  eq(st.projectData().lines.size, 0, 'empty: no lines');
+  st.prepareProject(file.seq);
+  st.applyProject(file.seq);
+  const res = await st.send(v);
+  eq(json([res.refused, res.notTaken]), '[[],[]]', 'all taken');
+  eq(mock.seq.counter, counter, 'the one playing: no change');
+  const back = new SeqStore();
+  back.connected(fw);
+  await back.readEverything(v);
+  const got = back.projectData();
+  eq(json([...got.lines.keys()]), json([...file.seq.lines.keys()]), 'the same lines');
+  for (const [i, l] of file.seq.lines) {
+    const g = got.lines.get(i);
+    for (let off = 0; off < Q.LANES_AT; off++) if (Q.fieldAt(6, off).kind === 'rw') eq(g[off], l[off], `line ${i} byte ${off}`);
+    eqBytes(g.subarray(Q.LANES_AT, Q.LANES_END), l.subarray(Q.LANES_AT, Q.LANES_END), `line ${i}'s steps`);
+  }
+  eqBytes(got.arrangements, file.seq.arrangements, 'the arrangements');
+  for (let off = 0; off < Q.PROJ_SIZE; off++) if (Q.writable(4, off)) eq(got.project[off], file.seq.project[off], `project byte ${off}`);
+  list = await U.readUnit(dev);
+  eq(json(list.projects.map((p) => p.name)), json(['Project 1', 'Demo copy']), 'two projects');
+  assert(list.projects[1].bytes > 1000 && list.free < list.room - list.projects[0].bytes - list.projects[1].bytes + 1, 'it takes room');
+
+  // copies: to a free one (named after it), never over the one playing
+  let r = await U.copy(dev, 1, 2);
+  eq(json([r.status, r.n]), json([0, 2]), 'copied to project 3');
+  r = await U.copy(dev, 1, 0);
+  eq(r.status, P.PROJECT_STATUS.RANGE, 'not over the one playing');
+  list = await U.readUnit(dev);
+  eq(list.projects[2].name, 'Demo copy 2', 'named after it');
+
+  // loads: an edit here asks; lose it, save it; never while playing
+  const i = [...file.seq.lines.keys()][0];
+  const [t, n] = [Math.floor(i / Q.LINES), i % Q.LINES];
+  const len = mock.seq.lineBytes(i)[Q.L.LENGTH];
+  const edit = () => dev.write(Q.lineAddr(t, n) + Q.L.LENGTH, Uint8Array.of((len % 64) + 1), 6);
+  await edit();
+  r = await U.load(dev, 1, P.PROJECT_LOAD.ASK);
+  eq(r.status, P.PROJECT_STATUS.UNSAVED, 'unsaved edits: asked');
+  eq((await U.readUnit(dev)).num, 0, 'nothing done');
+  mock.projects.running = true;
+  eq((await U.load(dev, 1, P.PROJECT_LOAD.LOSE)).status, P.PROJECT_STATUS.PLAYING, 'never while playing');
+  mock.projects.running = false;
+  eq((await U.load(dev, 1, P.PROJECT_LOAD.LOSE)).status, 0, 'lost, loaded');
+  eq((await U.readUnit(dev)).num, 1, 'project 2 plays');
+  eq((await U.load(dev, 0, P.PROJECT_LOAD.ASK)).status, 0, 'back, nothing unsaved');
+  eq(mock.seq.lineBytes(i)[Q.L.LENGTH], len, 'the edit lost');
+  await edit();
+  eq((await U.load(dev, 1, P.PROJECT_LOAD.SAVE)).status, 0, 'saved first, loaded');
+  eq((await U.load(dev, 0, P.PROJECT_LOAD.ASK)).status, 0, 'back');
+  eq(mock.seq.lineBytes(i)[Q.L.LENGTH], (len % 64) + 1, 'the edit kept');
+
+  // delete, rename
+  eq((await U.remove(dev, 0)).status, P.PROJECT_STATUS.RANGE, 'not the one playing');
+  eq((await U.remove(dev, 2)).status, 0, 'deleted');
+  await throws(() => dev.write(U.nameAddr(1), U.nameBytes(' x'), 7), /bad range/, 'a leading space refused');
+  await U.rename(dev, 1, 'Live set');
+  list = await U.readUnit(dev);
+  eq(json(list.projects.map((p) => [p.n, p.name])), json([[0, 'Project 1'], [1, 'Live set']]), 'renamed, one gone');
+
+  // save as new until the unit is full of projects
+  for (let k = 0; k < 20; k++) {
+    r = await U.saveAs(dev);
+    if (r.status) break;
+  }
+  eq(r.status, P.PROJECT_STATUS.FULL, 'FULL');
+  list = await U.readUnit(dev);
+  const cur = list.projects.find((p) => p.n === list.num);
+  assert(list.projects.length === 16 || list.free < cur.bytes, 'full: of projects or of room');
+  eq(cur.name, `Project ${list.projects.length - 1}`, 'each named after the one before: Project 2, 3, ...');
 });
 
 // load(path) returns a file's bytes, or null (for optional local files; none needed now).

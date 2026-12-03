@@ -3,7 +3,7 @@
 // EDIT have no reply and go out after the request in flight. A BCR32 that is busy (a flash read
 // pending) answers 7F cmd 03: the request is tried again shortly after.
 
-import { CMD, SPACE, SPACE_SIZE, MAX_CHUNK, WRITE_STATUS_TEXT, host, decodeReply, describeReply, describeCommand, ProtocolError } from './proto.js';
+import { CMD, SPACE, spaceSize, MAX_CHUNK, WRITE_STATUS_TEXT, host, decodeReply, describeReply, describeCommand, ProtocolError } from './proto.js';
 import { SIZE } from './model.js';
 
 const BUSY = 3;
@@ -159,7 +159,7 @@ export class Device extends EventTarget {
   // A WRITE into the controller (space 2) or the sequencer (spaces 4-6, 0.39 on). Status 1 (a bad
   // range, or a part that can't be written) or 2 throws, with the status on the error.
   async write(addr, data, space = SPACE.CONTROLLER) {
-    const size = SPACE_SIZE[space] ?? SIZE;
+    const size = spaceSize(space) ?? SIZE;
     if (data.length < 1 || data.length > MAX_CHUNK) throw new RangeError(`WRITE length must be 1-${MAX_CHUNK}`);
     if (addr < 0 || addr + data.length > size) throw new RangeError(`WRITE past space ${space}`);
     const r = await this.request(CMD.WRITE, host.write(addr, data, space),
@@ -186,6 +186,11 @@ export class Device extends EventTarget {
   // SAVE (0.48 on): the sequencer's project to flash, as SAVE on the unit. ERR_STORE throws.
   save() {
     return this.request(CMD.SAVE, host.save(), (r) => r.type === 'saved', { timeout: 5000, retries: 0 });
+  }
+  // 50 (0.49 on): a project loaded, saved as, deleted or copied: {op, status, n} (status 0: done;
+  // proto.js PROJECT_STATUS). Copying takes the unit a moment.
+  project(op, n, arg = 0) {
+    return this.request(CMD.PROJECT, host.project(op, n, arg), (r) => r.type === 'project' && r.op === op, { timeout: 8000, retries: 0 });
   }
   touchEvents(on) {
     return this.stateRequest(CMD.TOUCH_EVENTS, host.touchEvents(on));

@@ -155,6 +155,7 @@ export class SeqUnit {
     for (const l of this.lines.values()) l[Q.L.UNSAVED] = 0;
     this.arrUnsaved = false;
     this.saves = (this.saves ?? 0) + 1;
+    this.onSave?.(); // 0.49: the projects keep it as saved
     return 0;
   }
 
@@ -421,5 +422,198 @@ export class SeqUnit {
       fw, proj: bytes(o.proj, Q.PROJ_SIZE), arrs: bytes(o.arrs, Q.ARRS_SIZE),
       lines: new Map(Object.entries(o.lines || {}).map(([i, s]) => [Number(i), bytes(s, Q.LINE_SIZE)])),
     });
+  }
+}
+
+// ---- 0.49: the unit's projects
+
+// Room as the unit has it: 46 sectors of 4080 bytes for records; the controller's image takes 4160
+export const ROOM = 46 * 4080;
+const CTL_BYTES = 4 * (16 + 1024);
+// About the bytes a project's records take on the unit (16 a record's head): the setup, each
+// arrangement used, each line up to its lanes
+export function bytesOf(u) {
+  let n = 16 + 537;
+  for (let a = 0; a < Q.ARRS; a++) if (u.arrs[Q.arrAddr(a)] === 1) n += 16 + Q.ARR_USED;
+  for (const l of u.lines.values()) n += 16 + Q.LANES_AT + Math.min(l[Q.L.LANES], Q.MAX_LANES) * Q.LANE_SIZE;
+  return n;
+}
+const okName = (b) => {
+  let k = 0;
+  while (k < 16 && b[k]) {
+    if (b[k] < 0x20 || b[k] > 0x7E) return null;
+    k++;
+  }
+  for (let j = k; j < 16; j++) if (b[j]) return null; // a character after the end
+  return k && b[0] !== 0x20 ? String.fromCharCode(...b.subarray(0, k)) : null;
+};
+
+// 16 slots by name, one of them playing: `live` (the SeqUnit spaces 4-6 answer from) is its working
+// version, slots[num].unit its saved one; the others as saved. 50, space 7 and the view spaces by
+// the firmware's rules (fw/surface/project.c, seqspace.c): a view reads and writes a project's
+// saved version, the one playing's view is the live one.
+export class SeqProjects {
+  constructor(live, { slots = null, num = 0 } = {}) {
+    this.live = live;
+    this.num = num;
+    this.slots = slots ?? Array.from({ length: 16 }, () => null); // {name, unit}
+    if (!this.slots[num]) this.slots[num] = { name: `Project ${num + 1}`, unit: SeqProjects.clone(live) };
+    this.running = false; // a test: the unit playing
+    this.onUpdate = null; // the mock: kept in the browser
+    live.onSave = () => (this.slots[this.num].unit = SeqProjects.clone(live));
+  }
+
+  // a project's records as saved: what isn't saved counts as saved
+  static clone(u) {
+    const lines = new Map([...u.lines].map(([i, l]) => {
+      const b = Uint8Array.from(l);
+      b[Q.L.UNSAVED] = 0;
+      return [i, b];
+    }));
+    return new SeqUnit({ fw: u.fw, proj: Uint8Array.from(u.proj), arrs: Uint8Array.from(u.arrs), lines });
+  }
+  // the live one made project u's, as a load does
+  _become(u) {
+    const c = SeqProjects.clone(u);
+    Object.assign(this.live, { proj: c.proj, arrs: c.arrs, lines: c.lines, arrUnsaved: false });
+    this.live.changed();
+  }
+  names() {
+    return this.slots.map((s) => s?.name).filter(Boolean);
+  }
+  bytes(n) {
+    const s = this.slots[n];
+    if (!s) return 0;
+    return n === this.num && this.live.anyUnsaved() ? bytesOf(s.unit) + bytesOf(this.live) : bytesOf(s.unit);
+  }
+  free() {
+    let used = CTL_BYTES;
+    for (let n = 0; n < 16; n++) used += this.bytes(n);
+    return Math.max(0, ROOM - used);
+  }
+  _fits(src, to) {
+    return bytesOf(src) <= this.free() + this.bytes(to);
+  }
+
+  // ---- space 7
+  readUnit(addr, len) {
+    if (addr + len > UNIT_LEN) return null;
+    const b = new Uint8Array(UNIT_LEN).fill(0xFF);
+    const put = (a, v, n) => {
+      for (let k = 0; k < n; k++) b[a + k] = Math.floor(v / 256 ** k) & 0xFF;
+    };
+    b.set([1, 16, this.num, this.live.anyUnsaved() ? 1 : 0, this.running ? 1 : 0, 32, 16], 0);
+    put(8, this.free(), 4);
+    put(12, ROOM, 4);
+    for (let n = 0; n < 16; n++) {
+      const at = 0x20 + 32 * n;
+      const s = this.slots[n];
+      b.fill(0, at, at + 32);
+      b[at] = s ? 1 : 0;
+      put(at + 1, this.bytes(n), 3);
+      if (s) for (let k = 0; k < s.name.length; k++) b[at + 16 + k] = s.name.charCodeAt(k);
+    }
+    return b.slice(addr, addr + len);
+  }
+  // a name written: renamed, or an empty project made (status 1: a name the unit refuses)
+  writeUnit(addr, data) {
+    if (addr + data.length > UNIT_LEN) return 1;
+    let st = 0;
+    for (let n = 0; n < 16; n++) {
+      const at = 0x20 + 32 * n + 16;
+      if (addr >= at + 16 || addr + data.length <= at) continue;
+      const cur = this.readUnit(at, 16);
+      for (let k = 0; k < 16; k++) if (at + k >= addr && at + k < addr + data.length) cur[k] = data[at + k - addr];
+      const name = okName(cur);
+      if (!name) {
+        st = 1;
+        continue;
+      }
+      if (this.slots[n]) this.slots[n].name = name;
+      else this.slots[n] = { name, unit: new SeqUnit({ fw: this.live.fw }) };
+    }
+    this.onUpdate?.();
+    return st;
+  }
+
+  // ---- the view spaces: project n's 4-6 (the one playing: live), or null when it isn't there
+  view(n) {
+    return n === this.num ? this.live : this.slots[n]?.unit ?? null;
+  }
+  viewWrite(n, space, addr, data) {
+    const u = this.view(n);
+    if (!u) return 1;
+    const st = u.write(space, addr, data);
+    if (u !== this.live) {
+      for (const l of u.lines.values()) l[Q.L.UNSAVED] = 0; // written as saved
+      u.arrUnsaved = false;
+      this.onUpdate?.();
+    }
+    return st;
+  }
+
+  // ---- 50: {status, n}
+  op(op, n, arg) {
+    const there = (k) => k < 16 && !!this.slots[k];
+    const done = (k) => (this.onUpdate?.(), { status: 0, n: k });
+    const no = (status, k = n) => ({ status, n: k });
+    switch (op) {
+      case 1: { // LOAD n, arg 0 ask, 1 save first, 2 lose the edits
+        if (!there(n) || arg > 2) return no(3);
+        if (this.running) return no(2);
+        if (arg === 0 && this.live.anyUnsaved()) return no(1);
+        if (arg === 1 && this.live.save()) return no(5);
+        this.num = n;
+        this._become(this.slots[n].unit);
+        return done(n);
+      }
+      case 2: { // SAVE AS n (7F: the first free)
+        if (n === 0x7F) n = this.slots.findIndex((s) => !s);
+        if (n < 0) return no(4, 0x7F);
+        if (n >= 16) return no(3);
+        if (n === this.num) return this.live.save() ? no(5) : done(n);
+        if (!this._fits(this.live, n)) return no(4);
+        const name = this.slots[n]?.name ?? newName(this.names(), this.slots[this.num].name);
+        this.slots[n] = { name, unit: SeqProjects.clone(this.live) };
+        this.num = n;
+        this.live.save(); // nothing unsaved: it's what n holds
+        return done(n);
+      }
+      case 3: // DELETE n: never the one playing
+        if (!there(n) || n === this.num) return no(3);
+        this.slots[n] = null;
+        return done(n);
+      case 4: { // COPY n over arg
+        if (!there(n) || arg >= 16 || arg === n || arg === this.num) return no(3, arg);
+        const src = n === this.num ? this.live : this.slots[n].unit;
+        if (!this._fits(src, arg)) return no(4, arg);
+        const name = this.slots[arg]?.name ?? newName(this.names(), this.slots[n].name);
+        this.slots[arg] = { name, unit: SeqProjects.clone(src) };
+        return done(arg);
+      }
+      default:
+        return no(6);
+    }
+  }
+
+  // ---- kept in the browser (the demo)
+  toJSON() {
+    return { num: this.num, slots: this.slots.map((s) => (s ? { name: s.name, unit: s.unit.toJSON() } : null)) };
+  }
+  static fromJSON(o, live) {
+    if (!o || !Array.isArray(o.slots) || o.slots.length !== 16 || !(o.num >= 0 && o.num < 16)) throw new Error('bad projects');
+    const slots = o.slots.map((s) => (s ? { name: String(s.name).slice(0, 16), unit: SeqUnit.fromJSON(s.unit, live.fw) } : null));
+    return new SeqProjects(live, { slots, num: o.num });
+  }
+}
+
+const UNIT_LEN = 0x20 + 32 * 16;
+// the unit's rule for a new name (fw/surface/project.c project_new_name): "Song" -> "Song 2"
+export function newName(names, from) {
+  const stem = String(from || 'Project').replace(/ \d+$/, '');
+  for (let k = 2; ; k++) {
+    const tail = ` ${k}`;
+    const n = stem.slice(0, 16 - tail.length).trimEnd() + tail;
+    if (!names.includes(n)) return n;
   }
 }

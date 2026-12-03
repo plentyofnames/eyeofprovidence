@@ -238,6 +238,13 @@ input.name { font-family: var(--mono); font-size: 15px; letter-spacing: 1px; }
 .pj-row .what, .pj-row .when { color: var(--muted); font-size: 12px; }
 .pj-row.bad .what { color: var(--err); }
 .pj-row .acts { display: flex; gap: 6px; }
+.pj-h { margin: 16px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); }
+.pj-unit .pj-list { margin-top: 6px; }
+.pj-room { display: flex; align-items: center; gap: 10px; }
+.pj-bar { flex: 0 1 320px; height: 8px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--line); overflow: hidden; }
+.pj-bar i { display: block; height: 100%; background: var(--accent); }
+.pj-row .pj-ren { width: 100%; }
+.pj-row .acts { flex-wrap: wrap; justify-content: flex-end; }
 .pj-copy { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; padding: 10px; border: 1px solid var(--accent); border-radius: 10px; }
 .pj-cp-cols { display: flex; flex-direction: column; gap: 10px; }
 .pj-cp-cols .sq-strip { margin-bottom: 8px; }

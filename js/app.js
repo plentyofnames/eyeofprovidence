@@ -8,7 +8,7 @@ import { History } from './history.js';
 import { MockBcr32 } from './mock.js';
 import { demoImage, fakeNightShiftEc4 } from './demo.js';
 import { midiAccess, midiPermission, portPairs, midiTransport, EC4_NAME, BCR32_NAME } from './midi.js';
-import { hexdump, ERR_STORE } from './proto.js';
+import { hexdump, ERR_STORE, PROJECT_LOAD, PROJECT_STATUS } from './proto.js';
 import * as I from './import.js';
 import { Device as Ec4Device } from './ec4/device.js';
 import { MockDevice as MockEc4 } from './ec4/mock.js';
@@ -23,10 +23,12 @@ import { demoSequencer } from './demo.js';
 import { installAdapter, makeBridge, adapterOn } from './eopbridge.js';
 import * as F from './projfile.js';
 import { Folder, supported as foldersSupported } from './projects.js';
+import * as U from './unit.js';
 
 const MOCK_KEY = 'eye-mock-store';
 const MOCK_SEQ_KEY = 'eye-mock-seq';
-const MOCK_FW = [0, 48]; // the demo unit: firmware 0.48, projects (the line bitmap, emptying a line, SAVE)
+const MOCK_PROJ_KEY = 'eye-mock-projects';
+const MOCK_FW = [0, 49]; // the demo unit: firmware 0.49, the unit's projects
 const PREFS_KEY = 'eye-prefs';
 const CLIP_KEY = 'eye-clip';
 const MIN_FW = [0, 23];
@@ -43,7 +45,8 @@ const S = {
   pjName: '', // the name in the Projects view's field
   pending: null, // {name, seq}: a project's sequencer opened offline, opened when a BCR32 connects
   saveSeq: false, // a project's sequencer opened: Send ends with SAVE (0.48), so the unit keeps it
-  cp: null, // copying from a project in the folder: {file, name, seq, st, sn (null: the whole track), dt, dn}
+  cp: null, // copying from a project: {file | unit, name, seq, st, sn (null: the whole track), dt, dn, dst}
+  un: { list: null, ask: null, del: null, ren: null, copy: null, over: null }, // the unit's projects (0.49)
   conn: null, // {dev, kind, name, info}
   devState: null, // {mode, page} as the BCR32 last said
   mock: null,
@@ -217,16 +220,25 @@ function getMock() {
     if (image && image.length !== M.SIZE) image = null;
   } catch {}
   let seq = null;
+  let projects = null;
   try {
     const j = localStorage.getItem(MOCK_SEQ_KEY);
     if (j) seq = SeqUnit.fromJSON(JSON.parse(j));
+    const k = seq && localStorage.getItem(MOCK_PROJ_KEY);
+    if (k) projects = JSON.parse(k);
   } catch {}
-  setMock(image ?? demoImage(), seq ?? demoSequencer());
+  setMock(image ?? demoImage(), seq ?? demoSequencer(), projects);
   return S.mock;
 }
-function setMock(image, seq) {
+function setMock(image, seq, projects = null) {
   const old = S.mock;
-  S.mock = new MockBcr32(image, { speed: S.prefs.mockSpeed, fw: MOCK_FW, seq });
+  try {
+    S.mock = new MockBcr32(image, { speed: S.prefs.mockSpeed, fw: MOCK_FW, seq, projects });
+  } catch {
+    S.mock = new MockBcr32(image, { speed: S.prefs.mockSpeed, fw: MOCK_FW, seq });
+  }
+  // a fresh demo unit: a second project, empty
+  if (!projects && S.mock.projects && !S.mock.projects.slots[1]) S.mock.projects.slots[1] = { name: 'Sketch', unit: new SeqUnit({ fw: MOCK_FW }) };
   if (old && S.conn?.kind === 'mock') disconnect(true);
   let seqTimer = 0;
   S.mock.onUpdate((what) => {
@@ -242,6 +254,7 @@ function saveMock() {
   try {
     localStorage.setItem(MOCK_KEY, btoa(String.fromCharCode(...S.mock.store)));
     if (S.mock.seq) localStorage.setItem(MOCK_SEQ_KEY, JSON.stringify(S.mock.seq.toJSON()));
+    if (S.mock.projects) localStorage.setItem(MOCK_PROJ_KEY, JSON.stringify(S.mock.projects.toJSON()));
   } catch {}
 }
 
@@ -324,6 +337,9 @@ async function connect() {
     const seqKept = Q.seqSupported(info) ? await job('Reading the sequencer', (j) => readSequencer(j)) : 0;
     S.history.clear(); // the image is the BCR32's now (plus your edits): undo starts here
     if (S.pending && Q.seqSupported(info)) await openPending();
+    S.un = { list: null, ask: null, del: null, ren: null, copy: null, over: null };
+    if (S.cp) S.cp.dst = null;
+    if (U.fw49([info.fwMajor, info.fwMinor])) S.un.list = await U.readUnit(dev).catch(() => null);
     live.reset();
     if (target === 'midi') S.prefs.lastPort = transport.name;
     savePrefs();
@@ -352,6 +368,8 @@ async function disconnect(force = false) {
   conn.dev.close();
   S.conn = null;
   S.devState = null;
+  S.un.list = null;
+  if (S.cp) S.cp.dst = null;
   live.reset();
   renderAll();
   if (!force) say(dirtyAll() ? 'Disconnected. Unsent edits stay here.' : 'Disconnected.');
@@ -401,7 +419,10 @@ function onDeviceTouch(e) {
 
 async function send() {
   if (!S.conn?.info) return;
-  return job('Sending', async (j) => {
+  return job('Sending', sending).finally(() => S.view === 'projects' && refreshUnit());
+}
+async function sending(j) {
+  {
     const st = S.store;
     const chunks = st.deviceChunks();
     const seqChunks = seqOk() ? S.seq.chunks() : [];
@@ -462,7 +483,7 @@ async function send() {
     live.reset(); // RELOAD drops the RAM edits; the image has them now
     syncEdits();
     say(`Sent ${[what, seq?.sent].filter(Boolean).join('; ')} ${took()}. Stored.${issues}`, /Not saved|Refused|Not taken/.test(issues) ? 'error' : 'ok');
-  });
+  }
 }
 
 // SAVE (0.48): the sequencer's project kept on the unit, as STORE held there
@@ -565,6 +586,7 @@ async function seqRefresh() {
     if (!dev || !seqOk()) return;
     const shown = S.view === 'seq' && S.sv.tab === 'tracks';
     await S.seq.refresh(dev, shown ? { t: S.sv.track, n: S.sv.line } : {});
+    if (S.view === 'projects' && unit49()) S.un.list = await U.readUnit(dev);
   });
   scheduleRender();
 }
@@ -827,6 +849,9 @@ function projectsView() {
   const f = S.projects;
   const busy = !!S.job;
   const out = [h('h2', {}, 'Projects')];
+  if (S.conn?.info) out.push(unitView());
+  if (S.cp) out.push(copyView());
+  if (S.conn?.info) out.push(h('h3', { class: 'pj-h' }, 'In the folder'));
   const nameField = h('input', { class: 'pj-name', type: 'text', placeholder: 'Name', value: S.pjName, maxlength: 80, spellcheck: false,
     oninput: (e) => {
       S.pjName = e.target.value;
@@ -852,7 +877,6 @@ function projectsView() {
   out.push(h('div', { class: 'pj-save' }, nameField,
     h('button', { id: 'pjsave', class: 'primary', disabled: busy, onclick: saveProject }, saveLabel()),
     h('span', { class: 'hint' }, what)));
-  if (S.cp) out.push(copyView());
   const list = f.list ?? [];
   if (!list.length) out.push(h('p', { class: 'hint' }, f.list ? 'No projects here yet.' : 'Reading…'));
   else {
@@ -865,9 +889,280 @@ function projectsView() {
         h('button', { disabled: busy || !item.hasSeq, onclick: () => openFromFolder(item, 'seq'), title: 'Only its sequencer' }, 'Sequencer'),
         h('button', { disabled: busy || !item.hasPages, onclick: () => openFromFolder(item, 'pages'), title: 'Only its pages' }, 'Pages'),
         h('button', { class: S.cp?.file === item.file ? 'on' : '', disabled: busy || !item.hasSeq, onclick: () => copyFrom(item), title: 'Copy a line or a track from it' }, 'Copy from'),
+        unit49() ? h('button', { disabled: busy || !item.hasSeq || !S.un.list || freeSlot() === undefined, onclick: () => toUnit(item), title: 'Saved on the BCR32 as a project, not loaded' }, 'To unit') : null,
         h('button', { class: 'danger-outline', disabled: busy, onclick: () => deleteProject(item), title: `To ${f.name}/Deleted` }, 'Delete'))))));
   }
   return h('div', { class: 'projects' }, out);
+}
+
+// ---- the unit's projects (0.49, unit.js)
+
+// Up to 16 projects on the BCR32 by name, one playing. Load, Rename, Delete, To folder and Copy to
+// act on the unit at once (no Send). Another project is read and written through its view spaces,
+// so the editor's sequencer stays the one playing.
+const fwOf = () => (S.conn?.info ? [S.conn.info.fwMajor, S.conn.info.fwMinor] : null);
+const unit49 = () => seqOk() && U.fw49(fwOf());
+const unitP = (n) => S.un.list?.projects.find((x) => x.n === n) ?? null;
+const freeSlot = () => range(0, 16).find((k) => !unitP(k));
+const kb = (b) => (b < 10240 ? `${(b / 1024).toFixed(1)} KB` : `${Math.round(b / 1024)} KB`);
+const stopIf = (j, what = 'Cancelled.') => () => (j.cancelled || !S.conn ? what : null);
+const unitFail = (p, r) => say(`${p.name}: ${U.opText(r.status)}${r.status === PROJECT_STATUS.PLAYING ? '' : '.'}`, 'error');
+
+async function refreshUnit() {
+  if (!unit49()) {
+    S.un.list = null;
+    return scheduleRender();
+  }
+  try {
+    const list = await quiet(() => (S.conn ? U.readUnit(S.conn.dev) : null));
+    if (list) S.un.list = list;
+  } catch (e) {
+    showError(e);
+  }
+  scheduleRender();
+}
+
+// A unit project's sequencer read whole through its view (in a job): {st, dev}
+async function readUnitProject(j, n) {
+  const st = new SeqStore();
+  st.connected(fwOf());
+  const dev = new U.ViewDevice(S.conn.dev, n);
+  await st.readEverything(dev, { stop: stopIf(j), step: (k, m) => ((j.done = k), (j.total = m), progress()) });
+  return { st, dev };
+}
+
+// LOAD (only while stopped). Unsaved edits on the unit: the row asks Save or Lose.
+async function unitLoad(n, how = PROJECT_LOAD.ASK) {
+  const p = unitP(n);
+  if (!p) return;
+  S.un.ask = null;
+  try {
+    const r = await job(`Loading ${p.name}`, () => U.load(S.conn.dev, n, how));
+    if (r.status === PROJECT_STATUS.UNSAVED) {
+      S.un.ask = n;
+      return renderAll();
+    }
+    if (r.status) return unitFail(p, r);
+    await afterSwitch(`Loaded ${p.name}`);
+  } catch (e) {
+    showError(e);
+  }
+  await refreshUnit();
+}
+// Another project plays on the unit: the editor's sequencer read again, as at connect
+async function afterSwitch(what) {
+  S.seq = new SeqStore();
+  S.seq.connected(fwOf());
+  S.seqPaused = null;
+  S.saveSeq = false;
+  S.history.clear(); // its steps were the other project's
+  if (S.cp) S.cp.dst = null; // the Copy view's: read again when picked
+  await job('Reading the sequencer', (j) => readSequencer(j));
+  say(`${what}.`, 'ok');
+}
+
+async function unitRename(n, name) {
+  const nm = U.cleanName(name);
+  if (!nm) return say('A name: 1-16 characters.', 'error');
+  try {
+    await job('Renaming', () => U.rename(S.conn.dev, n, nm));
+    S.un.ren = null;
+  } catch (e) {
+    showError(e.status === 1 ? new Error('The BCR32 refused that name.') : e);
+  }
+  await refreshUnit();
+}
+
+async function unitDelete(n) {
+  const p = unitP(n);
+  S.un.del = null;
+  if (!p) return;
+  try {
+    const r = await job(`Deleting ${p.name}`, () => U.remove(S.conn.dev, n));
+    if (r.status) unitFail(p, r);
+    else say(`${p.name} deleted on the BCR32.`);
+  } catch (e) {
+    showError(e);
+  }
+  await refreshUnit();
+}
+
+// COPY n over another (to: null, a free one, named after it)
+async function unitCopy(n, to = null) {
+  const p = unitP(n);
+  S.un.copy = S.un.over = null;
+  if (!p) return;
+  to ??= freeSlot();
+  if (to === undefined) return say('16 projects on the BCR32: delete one first.', 'error');
+  try {
+    const r = await job(`Copying ${p.name}`, () => U.copy(S.conn.dev, n, to));
+    if (r.status) {
+      unitFail(p, r);
+    } else {
+      await refreshUnit();
+      say(`${p.name} copied to ${unitP(r.n)?.name ?? 'project ' + (r.n + 1)}.`, 'ok');
+      return;
+    }
+  } catch (e) {
+    showError(e);
+  }
+  await refreshUnit();
+}
+
+// A unit project into the folder as a .rcproj, with the unit's pages (a free file name)
+async function unitToFolder(n) {
+  const p = unitP(n);
+  if (!p) return;
+  try {
+    const { st } = await job(`Reading ${p.name}`, (j) => readUnitProject(j, n));
+    const seq = st.projectData();
+    const pages = S.store.dev ? Uint8Array.from(S.store.dev) : null;
+    let file = F.fileName(p.name);
+    for (let k = 2; S.projects.has(file); k++) file = F.fileName(`${p.name} ${k}`);
+    await S.projects.write(file, F.encode({ name: p.name, fw: fwOf(), pages, seq }));
+    say(`Saved ${file}: ${F.summary({ pages, seq })}.`, 'ok');
+  } catch (e) {
+    showError(e);
+  }
+  await refreshProjects();
+}
+
+// A file's sequencer saved on the unit as a new project, not loaded: named, then sent through its
+// view as Send sends the one playing
+async function toUnit(item) {
+  try {
+    const p = F.decode(await S.projects.read(item.file));
+    if (!p.seq) return say(`${item.name}: no sequencer in it.`, 'error');
+    const n = freeSlot();
+    if (n === undefined) return say('16 projects on the BCR32: delete one first.', 'error');
+    const names = S.un.list.projects.map((x) => x.name);
+    let name = U.cleanName(p.name || item.name) ?? 'Project';
+    if (names.includes(name)) name = U.newName(names, name);
+    const res = await job(`To the BCR32: ${name}`, async (j) => {
+      await U.rename(S.conn.dev, n, name);
+      const st = new SeqStore();
+      st.connected(fwOf());
+      const dev = new U.ViewDevice(S.conn.dev, n);
+      await st.readEverything(dev, { stop: stopIf(j) });
+      st.prepareProject(p.seq);
+      st.applyProject(p.seq);
+      j.done = 0;
+      j.total = st.chunks().length;
+      return st.send(dev, { stop: stopIf(j, 'Stopped: part of it is on the BCR32.'), step: () => (j.done++, progress()) });
+    });
+    const issues = seqIssues(res);
+    say(`${item.name} on the BCR32 as ${name}.${issues}`, issues ? 'error' : 'ok');
+  } catch (e) {
+    showError(e);
+  }
+  await refreshUnit();
+}
+
+function unitView() {
+  const busy = !!S.job;
+  const L = S.un.list;
+  const out = [h('h3', { class: 'pj-h' }, 'On the BCR32')];
+  if (!L) {
+    out.push(h('p', { class: 'hint' }, S.conn?.info ? 'Several projects need Rotary Club 0.49.' : 'Connect a BCR32.'));
+    return h('section', { class: 'pj-unit' }, out);
+  }
+  const used = L.room - L.free;
+  out.push(h('div', { class: 'pj-room', title: `${kb(used)} of ${kb(L.room)} used` },
+    h('div', { class: 'pj-bar' }, h('i', { style: { width: `${Math.min(100, (100 * used) / Math.max(1, L.room)).toFixed(1)}%` } })),
+    h('span', { class: 'hint' }, `${kb(L.free)} free`)));
+  const edits = seqDirty() > 0;
+  const rows = L.projects.map((p) => {
+    const cur = p.n === L.num;
+    const mark = [cur && 'playing', cur && L.unsaved && 'unsaved edits'].filter(Boolean).join(' · ');
+    let acts;
+    if (S.un.ask === p.n) {
+      acts = [h('span', { class: 'hint' }, 'Unsaved edits on the BCR32:'),
+        h('button', { class: 'primary', disabled: busy, onclick: () => unitLoad(p.n, PROJECT_LOAD.SAVE) }, 'Save'),
+        h('button', { class: 'danger-outline', disabled: busy, onclick: () => unitLoad(p.n, PROJECT_LOAD.LOSE) }, 'Lose'),
+        h('button', { onclick: () => ((S.un.ask = null), renderAll()) }, 'Cancel')];
+    } else if (S.un.del === p.n) {
+      acts = [h('span', { class: 'hint' }, 'Delete on the BCR32?'),
+        h('button', { class: 'danger-outline', disabled: busy, onclick: () => unitDelete(p.n) }, 'Delete'),
+        h('button', { onclick: () => ((S.un.del = null), renderAll()) }, 'Cancel')];
+    } else if (S.un.copy === p.n) {
+      const over = S.un.over !== null ? unitP(S.un.over) : null;
+      acts = over ? [h('span', { class: 'hint' }, `Replace ${over.name}?`),
+        h('button', { class: 'danger-outline', disabled: busy, onclick: () => unitCopy(p.n, over.n) }, 'Replace'),
+        h('button', { onclick: () => ((S.un.over = null), renderAll()) }, 'Cancel')]
+        : [h('span', { class: 'hint' }, 'To'),
+          h('button', { class: 'primary', disabled: busy || freeSlot() === undefined, onclick: () => unitCopy(p.n) }, 'New'),
+          L.projects.filter((q) => q.n !== p.n && q.n !== L.num).map((q) => h('button', { disabled: busy, onclick: () => ((S.un.over = q.n), renderAll()) }, q.name)),
+          h('button', { onclick: () => ((S.un.copy = null), renderAll()) }, 'Cancel')];
+    } else {
+      acts = [
+        h('button', { disabled: busy || cur || edits, onclick: () => unitLoad(p.n), title: edits && !cur ? 'Send or discard the edits here first' : null }, 'Load'),
+        h('button', { disabled: busy, onclick: () => ((S.un.ren = { n: p.n, name: p.name }), renderAll()) }, 'Rename'),
+        h('button', { disabled: busy || !S.projects.ready, onclick: () => unitToFolder(p.n), title: S.projects.ready ? 'Into the folder, with the pages' : 'Pick a folder first' }, 'To folder'),
+        h('button', { class: S.cp?.unit === p.n ? 'on' : '', disabled: busy, onclick: () => unitCopyFrom(p.n), title: 'Copy a line or a track from it' }, 'Copy from'),
+        h('button', { disabled: busy, onclick: () => ((S.un.copy = p.n), (S.un.over = null), renderAll()) }, 'Copy to…'),
+        h('button', { class: 'danger-outline', disabled: busy || cur, onclick: () => ((S.un.del = p.n), renderAll()) }, 'Delete')];
+    }
+    const ren = S.un.ren?.n === p.n;
+    const nm = ren ? h('input', { class: 'pj-name pj-ren', type: 'text', value: S.un.ren.name, maxlength: 16, spellcheck: false, dataset: { key: 'unit-ren' },
+      oninput: (e) => (S.un.ren.name = e.target.value),
+      onkeydown: (e) => (e.key === 'Enter' ? unitRename(p.n, e.target.value) : e.key === 'Escape' ? ((S.un.ren = null), renderAll()) : null) })
+      : h('span', { class: 'nm' }, p.name);
+    if (ren) {
+      acts = [h('button', { class: 'primary', disabled: busy, onclick: () => unitRename(p.n, S.un.ren.name) }, 'Rename'),
+        h('button', { onclick: () => ((S.un.ren = null), renderAll()) }, 'Cancel')];
+    }
+    return h('div', { class: 'pj-row' + (cur ? ' on' : '') }, nm, h('span', { class: 'what' }, mark), h('span', { class: 'when' }, kb(p.bytes)), h('span', { class: 'acts' }, acts));
+  });
+  out.push(h('div', { class: 'pj-list' }, rows));
+  return h('section', { class: 'pj-unit' }, out);
+}
+
+// A unit project as the Copy view's source (read whole: its lines on the unit, as saved)
+async function unitCopyFrom(n) {
+  const p = unitP(n);
+  if (!p) return;
+  try {
+    const { st } = await job(`Reading ${p.name}`, (j) => readUnitProject(j, n));
+    setCopySource({ unit: n, file: null, name: p.name, seq: st.projectData() });
+  } catch (e) {
+    showError(e);
+  }
+  renderAll();
+}
+// The Copy view's destination: the editor's sequencer (null), or a unit project read through its view
+async function copyDest(n) {
+  const c = S.cp;
+  if (n === null) {
+    c.dst = null;
+    return renderAll();
+  }
+  const p = unitP(n);
+  if (!p) return;
+  try {
+    c.dst = await job(`Reading ${p.name}`, async (j) => {
+      const st = new SeqStore();
+      st.connected(fwOf());
+      const dev = new U.ViewDevice(S.conn.dev, n);
+      await st.readAll(dev);
+      await st.readHeads(dev, c.dt, { stop: stopIf(j), step: (k) => ((j.done = k), (j.total = Q.LINES), progress()) });
+      return { n, name: p.name, st, dev };
+    });
+  } catch (e) {
+    showError(e);
+  }
+  renderAll();
+}
+// The destination track's 64 heads, when it's a unit project's
+async function copyDestHeads() {
+  const d = S.cp?.dst;
+  if (!d || d.st.trackState(S.cp.dt) === 'read' || S.job) return;
+  const t = S.cp.dt;
+  try {
+    await job(`Reading track ${t + 1}`, (j) => d.st.readHeads(d.dev, t, { stop: stopIf(j), step: (k) => ((j.done = k), (j.total = Q.LINES), progress()) }));
+  } catch (e) {
+    showError(e);
+  }
+  renderAll();
 }
 
 // ---- copying from another project
@@ -880,13 +1175,55 @@ async function copyFrom(item) {
   try {
     const p = F.decode(await S.projects.read(item.file));
     if (!p.seq) return say(`${item.name}: no sequencer in it.`, 'error');
-    const first = Math.min(...p.seq.lines.keys());
-    const st = Number.isFinite(first) ? Math.floor(first / Q.LINES) : 0;
-    const sn = Number.isFinite(first) ? first % Q.LINES : null;
-    S.cp = { file: item.file, name: p.name || item.name, seq: p.seq, st, sn, dt: st, dn: sn ?? 0 };
+    setCopySource({ file: item.file, unit: null, name: p.name || item.name, seq: p.seq });
   } catch (e) {
     showError(e);
   }
+  renderAll();
+}
+// From its first line that holds something; the destination stays as it was
+function setCopySource(src) {
+  const first = Math.min(...src.seq.lines.keys());
+  const st = Number.isFinite(first) ? Math.floor(first / Q.LINES) : 0;
+  const sn = Number.isFinite(first) ? first % Q.LINES : null;
+  S.cp = { ...src, st, sn, dt: st, dn: sn ?? 0, dst: S.cp?.dst ?? null };
+  if (S.cp.dst) copyDestHeads();
+}
+
+// Into a unit project that isn't playing: its lines read, put, and written through its view at once
+async function copyToUnit() {
+  const c = S.cp;
+  const { st, dev, name } = c.dst;
+  const whole = c.sn === null;
+  const ns = whole ? range(0, Q.LINES) : [c.dn];
+  try {
+    const res = await job(`Copying into ${name}`, async (j) => {
+      j.total = ns.length;
+      for (const n of ns) {
+        if (j.cancelled || !S.conn) throw new Error('Copy cancelled.');
+        await st.readLine(dev, c.dt, n, true);
+        j.done++;
+        progress();
+      }
+      if (whole) {
+        st.tracks.set(c.dt, 'read');
+        st.putTrack(c.dt, c.seq, c.st);
+      } else st.putLine(c.dt, c.dn, c.seq.lines.get(Q.lineIndex(c.st, c.sn)));
+      st.tidy();
+      if (!st.dirtyBytes()) return null;
+      j.done = 0;
+      j.total = st.chunks().length;
+      return st.send(dev, { stop: stopIf(j, 'Stopped: part of it is on the BCR32.'), step: () => (j.done++, progress()) });
+    });
+    if (!res) say(`${cpTo(c)} of ${name} holds that already.`);
+    else {
+      const issues = seqIssues(res);
+      say(`Copied ${cpWhat(c)} of ${c.name} to ${cpTo(c)} of ${name}, on the BCR32.${issues}`, issues ? 'error' : 'ok');
+    }
+  } catch (e) {
+    showError(e);
+  }
+  await refreshUnit();
   renderAll();
 }
 
@@ -895,6 +1232,7 @@ const cpTo = (c) => (c.sn === null ? `track ${c.dt + 1}` : `${Q.lineName(c.dn)} 
 
 async function copyNow() {
   const c = S.cp;
+  if (c?.dst) return copyToUnit();
   if (!c || !seq48() || !S.seq.loaded) return;
   const whole = c.sn === null;
   const ns = whole ? range(0, Q.LINES) : [c.dn];
@@ -952,36 +1290,43 @@ function copyView() {
       h('span', { class: 'hint' }, count(c.st) ? 'or a line' : 'no lines')),
     grid(c.sn, (n) => (held(c.st, n) ? ' has' : ''), (n) => (held(c.st, n) ? 'holds something' : 'empty'), (n) => ((c.sn = n), (c.dn = n)), (n) => held(c.st, n)));
 
-  // to: a track of this project, and for a line, its place
+  // to: a track of this project (or of another on the unit, 0.49), and for a line, its place
+  const L = unit49() ? S.un.list : null;
+  const others = L ? L.projects.filter((q) => q.n !== L.num) : [];
+  const dests = others.length ? h('div', { class: 'pj-cp-what' },
+    h('button', { class: 'small' + (!c.dst ? ' on' : ''), disabled: busy, onclick: () => copyDest(null) }, 'This project'),
+    others.map((q) => h('button', { class: 'small' + (c.dst?.n === q.n ? ' on' : ''), disabled: busy, onclick: () => copyDest(q.n), title: 'On the BCR32: written at once' }, q.name))) : null;
+  const ds = c.dst ? c.dst.st : S.seq;
+  const toName = c.dst ? c.dst.name : 'this project';
   let to;
-  if (!seq48() || !S.seq.loaded) {
-    to = h('section', { class: 'sq-box' }, h('h3', {}, h('span', {}, 'To this project')),
+  if (!c.dst && (!seq48() || !S.seq.loaded)) {
+    to = h('section', { class: 'sq-box' }, h('h3', {}, h('span', {}, 'To this project')), dests,
       h('p', { class: 'hint' }, S.conn?.info ? 'Needs Rotary Club 0.48 or later.' : 'Connect a BCR32.'));
   } else {
     const whole = c.sn === null;
-    if (!whole) need(c.dt, c.dn);
+    if (!whole && !c.dst) need(c.dt, c.dn);
     const head = (n) => {
-      const r = S.seq.peek(c.dt, n);
+      const r = ds.peek(c.dt, n);
       return r?.head ? Q.readHead(r.img) : null;
     };
-    to = h('section', { class: 'sq-box' }, h('h3', {}, h('span', {}, 'To this project')),
-      strip(c.dt, S.seq.proj.img, () => '', (k) => (c.dt = k)),
+    to = h('section', { class: 'sq-box' }, h('h3', {}, h('span', {}, 'To ', c.dst ? h('b', {}, toName) : toName)), dests,
+      strip(c.dt, ds.proj.img, () => '', (k) => ((c.dt = k), c.dst && setTimeout(copyDestHeads, 0))),
       whole ? h('p', { class: 'hint' }, 'Its settings and all 64 lines. The arrangements stay as they are.')
         : grid(c.dn, (n) => {
           const hd = head(n);
-          return (!hd ? ' unknown' : hd.has ? ' has' : '') + (S.seq.lineDirty(c.dt, n) ? ' dirty' : '');
+          return (!hd ? ' unknown' : hd.has ? ' has' : '') + (ds.lineDirty(c.dt, n) ? ' dirty' : '');
         }, (n) => {
           const hd = head(n);
           return !hd ? 'not read' : hd.has ? 'holds something: replaced' : 'empty';
         }, (n) => (c.dn = n), () => true));
   }
   const srcMachine = Q.readTrack(src.project, c.st).machine;
-  const dstMachine = S.seq.loaded ? Q.readTrack(S.seq.proj.img, c.dt).machine : srcMachine;
+  const dstMachine = ds.loaded ? Q.readTrack(ds.proj.img, c.dt).machine : srcMachine;
   const as = c.sn !== null && Q.engineOf(srcMachine) !== Q.engineOf(dstMachine) ? ` (as a ${Q.MACHINES[dstMachine]} line)` : '';
   return h('div', { class: 'pj-copy' },
     h('div', { class: 'pj-cp-cols' }, from, to),
     h('div', { class: 'pj-cp-go' },
-      h('button', { class: 'primary', disabled: busy || !seq48() || !S.seq.loaded, onclick: copyNow }, 'Copy'),
+      h('button', { class: 'primary', disabled: busy || (c.dst ? !S.conn : !seq48() || !S.seq.loaded), onclick: copyNow }, 'Copy'),
       h('span', {}, `${cpWhat(c)} → ${cpTo(c)}${as}`),
       h('button', { disabled: busy, onclick: () => ((S.cp = null), renderAll()) }, 'Done')));
 }
@@ -1206,7 +1551,7 @@ function setView(v) {
   if (v === 'seq' && S.conn?.info && !seqOk()) return;
   S.view = v;
   renderAll();
-  if (v === 'projects') refreshProjects();
+  if (v === 'projects') refreshProjects().then(refreshUnit);
 }
 
 function renderMain() {
