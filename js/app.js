@@ -18,7 +18,8 @@ import * as B from './bulk.js';
 import * as Q from './seq.js';
 import { SeqStore } from './seqstore.js';
 import { SeqUnit } from './seqmock.js';
-import { seqView } from './seqview.js';
+import { seqView, seqKey } from './seqview.js';
+import { seqClip } from './seqclip.js';
 import { demoSequencer } from './demo.js';
 import { installAdapter, makeBridge, adapterOn } from './eopbridge.js';
 import * as F from './projfile.js';
@@ -38,7 +39,8 @@ const S = {
   sel: { page: 0, cell: 0, multi: null }, // multi: a Set of cells when several are selected (bulk editing)
   view: 'pages', // 'pages' | 'import' | 'seq' | 'projects'
   seq: new SeqStore(), // the sequencer (spaces 4-6, 0.39 on)
-  sv: { tab: 'tracks', track: 0, line: null, arr: 0, page: 0 }, // the sequencer view
+  sv: { tab: 'tracks', track: 0, line: null, arr: 0, page: 0, lsel: null, ask: null }, // the sequencer view (seqview.js)
+  clip: { lines: null, track: null, arr: null, steps: null }, // copied in the sequencer view (seqclip.js)
   seqPaused: null, // {key, failed}: a read of the sequencer view's cancelled or failed, not tried again by itself
   projects: new Folder(), // the projects folder (projects.js)
   proj: { name: '', file: '' }, // the project opened or saved last: its name, its file in the folder
@@ -1479,7 +1481,7 @@ function undoRedo(redo) {
   if (sq) { // the sequencer: show where the step was
     S.view = 'seq';
     if (sq.space === Q.SP.ARRS) Object.assign(S.sv, { tab: 'arrs', arr: sq.a });
-    else if (sq.space === Q.SP.LINES) Object.assign(S.sv, { tab: 'tracks', track: sq.t, line: sq.n });
+    else if (sq.space === Q.SP.LINES) Object.assign(S.sv, { tab: 'tracks', track: sq.t, line: sq.n, lsel: null });
     else if (sq.t !== undefined) Object.assign(S.sv, { tab: 'tracks', track: sq.t });
     else S.sv.tab = 'project';
   }
@@ -1566,6 +1568,9 @@ function renderMain() {
     h('div', { class: 'keys', id: 'keys' }, range(0, M.KEYS).map((j) => cellBox(S.sel.page, M.keyCell(j)))));
 }
 
+// Copy, paste, move and delete in the sequencer view
+const seqTools = seqClip({ S, job, edit: seqEdit, render: renderAll, say, showError, progress });
+
 function seqCtx() {
   let note = null;
   if (S.conn?.info && !seqOk()) note = { text: `Sequencer: Rotary Club ${Q.MIN_FW.join('.')} or later (this one: ${S.conn.info.fwMajor}.${S.conn.info.fwMinor}).`, actions: null };
@@ -1574,7 +1579,7 @@ function seqCtx() {
       h('button', { class: 'primary', onclick: () => (($('#target').value = 'mock'), connect()) }, 'Demo BCR32'),
       h('button', { onclick: () => (($('#target').value = 'midi'), renderToolbar(), connect()) }, 'Connect BCR32')) };
   }
-  return { S, edit: seqEdit, render: renderAll, need, retry: retryNeed, note, say, ui: { numField, selectField, check } };
+  return { S, edit: seqEdit, render: renderAll, need, retry: retryNeed, note, say, clip: seqTools, ui: { numField, selectField, check } };
 }
 
 function HEXAGRAM() {
@@ -2158,6 +2163,12 @@ function onKey(ev) {
     ev.preventDefault();
     return undoRedo(key === 'y' || ev.shiftKey);
   }
+  if (S.view === 'seq' && !mod && !ev.defaultPrevented && !ev.target.closest?.('input, select, textarea')) {
+    // the sequencer: Escape drops a question, Delete empties the lines picked (seqview.js seqKey)
+    const kind = ev.key === 'Escape' ? 'escape' : (ev.key === 'Delete' || ev.key === 'Backspace') && !ev.target.closest?.('.sq-grid-wrap') ? 'delete' : null;
+    if (kind && seqKey(kind)) ev.preventDefault();
+    return;
+  }
   if (ev.target.closest?.('input, select, textarea') || S.view !== 'pages' || (!S.store.loaded && !S.conn)) return;
   const moves = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
   if (mod && !ev.altKey && key === 'a') {
@@ -2203,11 +2214,13 @@ function init() {
   document.addEventListener('keydown', onKey);
   const inText = (t) => t?.closest?.('input, textarea');
   document.addEventListener('copy', (e) => {
+    if (S.view === 'seq' && !inText(e.target) && document.getSelection().isCollapsed && seqKey('copy')) return e.preventDefault();
     if (inText(e.target) || !document.getSelection().isCollapsed || S.view !== 'pages' || !S.store.loaded) return;
     e.preventDefault();
     copyCell();
   });
   document.addEventListener('paste', (e) => {
+    if (S.view === 'seq' && !inText(e.target) && seqKey('paste')) return e.preventDefault();
     if (inText(e.target) || S.view !== 'pages' || !S.store.loaded || !getClip()) return;
     e.preventDefault();
     pasteCell();

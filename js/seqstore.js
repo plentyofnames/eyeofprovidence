@@ -275,6 +275,7 @@ export class SeqStore {
   // its saved version too); undone after that, Send makes it again with what it held.
   clearLine(t, n) {
     const r = this.line(t, n);
+    if (r.made) r.lanes = true; // its steps known (made here): an undo brings them back
     r.img.set(Q.emptyLine());
     r.made = false;
     return r;
@@ -442,6 +443,79 @@ export class SeqStore {
       off = s + f.size;
     }
     for (let n = 0; n < Q.LINES; n++) this.putLine(t, n, seq.lines.get(Q.lineIndex(ts, n)) ?? null);
+  }
+
+  // ---- within this project (seqclip.js): copied as the editor holds it, put as putLine puts a line
+
+  // Of lines ns of track t, those to READ before they're copied, put or emptied: a head not read
+  // or changed on the unit since; with lanes, a line holding something whose steps aren't read.
+  unknown(t, ns, lanes = true) {
+    return ns.filter((n) => {
+      const r = this.peek(t, n);
+      if (!r?.head || r.stale) return true;
+      if (!lanes || r.made || (r.lanes && !r.lanesStale)) return false;
+      return r.dev?.[Q.L.HAS] === 1 || r.img[Q.L.HAS] === 1;
+    });
+  }
+  // Lines ns of track t known (unknown's READ; with lanes, an empty line's steps as FF, no READ),
+  // so an undo step covers all they hold. Outside the step. dev: none when nothing is to READ.
+  async know(dev, t, ns, { lanes = true, stop = () => null, step = () => {} } = {}) {
+    const todo = this.unknown(t, ns, lanes);
+    if (todo.length && !dev) throw new Error('Not read: connect the BCR32.');
+    for (let k = 0; k < todo.length; k++) {
+      const why = stop();
+      if (why) throw new Error(why);
+      await this.readLine(dev, t, todo[k], lanes);
+      step(k + 1, todo.length);
+    }
+    if (lanes) {
+      for (const n of ns) {
+        const r = this.line(t, n);
+        if (r.lanes || r.made) continue;
+        r.fromDevice(Q.LANES_AT, EMPTY_STEPS);
+        r.lanes = true;
+        r.lanesStale = false;
+      }
+    }
+    if (ns.length === Q.LINES && !this.unknown(t, ns, false).length) this.tracks.set(t, 'read');
+  }
+  // Lines ns of track t as they're held here: each one's bytes, or null (empty)
+  takeLines(t, ns) {
+    return ns.map((n) => {
+      const r = this.peek(t, n);
+      return r?.img[Q.L.HAS] === 1 ? Uint8Array.from(r.img) : null;
+    });
+  }
+  // Track t as putTrack takes one: {project, lines (index -> bytes)}
+  takeTrack(t) {
+    const lines = new Map();
+    this.takeLines(t, Array.from({ length: Q.LINES }, (_, n) => n)).forEach((l, n) => l && lines.set(Q.lineIndex(t, n), l));
+    return { project: Uint8Array.from(this.proj.img), lines };
+  }
+  // Lines put at track t from line n on, as putLine puts each (null empties one); those past the
+  // track's last line are left out
+  putLines(t, n, lines) {
+    lines.forEach((l, k) => n + k < Q.LINES && this.putLine(t, n + k, l));
+  }
+  // Lines ns of track t emptied, those that hold something here
+  clearLines(t, ns) {
+    for (const n of ns) if (this.peek(t, n)?.img[Q.L.HAS] === 1) this.clearLine(t, n);
+  }
+  // Lines ns of track t (in a row) moved to track t2 from line n2 on: put there, then emptied
+  // where they were, unless one was just put there
+  moveLines(t, ns, t2, n2) {
+    const lines = this.takeLines(t, ns);
+    this.putLines(t2, n2, lines);
+    const to = new Set(lines.map((_, k) => n2 + k));
+    this.clearLines(t, ns.filter((n) => t !== t2 || !to.has(n)));
+  }
+  // An arrangement's bytes; put at a (an unused one clears it)
+  takeArr(a) {
+    return this.arrs.img.slice(Q.arrAddr(a), Q.arrAddr(a) + Q.ARR_SIZE);
+  }
+  putArr(a, bytes) {
+    if (bytes[Q.A.USED] !== 1) this.clearArr(a);
+    else this.arrs.img.set(bytes, Q.arrAddr(a));
   }
 
   // The editor's sequencer as a project file takes it: {project, arrangements, lines} (the lines

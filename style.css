@@ -462,3 +462,13 @@ body.seqmode #inspector, body.seqmode .ctlonly { display: none; }
 /* the handbook, linked from the header */
 .brand a.handbook { margin-left: 10px; font-size: 12px; font-weight: 500; color: var(--muted); text-decoration: none; border-bottom: 1px dotted currentColor; }
 .brand a.handbook:hover { color: var(--accent); }
+
+/* copy, paste, move, delete (seqclip.js): the buttons under a box, a question before it acts, a run of lines picked */
+.sq-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.sq-tools .hint { font-size: 11px; }
+.sq-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 8px; padding: 6px 8px; border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--err) 45%, var(--line)); background: color-mix(in srgb, var(--err) 8%, var(--panel)); font-size: 12px; max-width: 420px; }
+.sq-ask span { flex: 1 1 200px; }
+.sq-cell.rng { outline: 1px solid var(--sel); outline-offset: 1px; }
+.sq-grid.edit thead th { cursor: pointer; }
+.sq-grid thead th.pick { background: color-mix(in srgb, var(--accent) 28%, var(--panel)); color: var(--text); }

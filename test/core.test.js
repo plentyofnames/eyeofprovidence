@@ -15,6 +15,7 @@ import { SeqStore, Region, REMAKE } from '../js/seqstore.js';
 import * as F from '../js/projfile.js';
 import { SeqUnit, freshProject, freshArrs } from '../js/seqmock.js';
 import * as U from '../js/unit.js';
+import { seqClip, usedBy, lineNames } from '../js/seqclip.js';
 import * as I from '../js/import.js';
 import * as B from '../js/bulk.js';
 import { LiveLink } from '../js/live.js';
@@ -2035,6 +2036,196 @@ test('copy from a project file: a line onto another track as a line of its machi
 });
 
 // ---------------------------------------------------------------- the unit's projects (0.49)
+
+test('within a project: lines known, copied, put, moved, emptied; a track onto another; an arrangement; undo', async () => {
+  const fw = [0, 49];
+  const L = Q.LANE;
+  const mock = new MockBcr32(demoImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
+  const dev = connect(mock);
+  const u = mock.seq;
+  const st = new SeqStore();
+  st.connected(fw);
+  await st.readAll(dev);
+  const hist = new History(M.blankImage(), { regions: () => st.regions() });
+  const all = Array.from({ length: Q.LINES }, (_, n) => n);
+
+  eq(json(st.unknown(0, [0, 1, 2, 5])), '[0,1,2,5]', 'nothing read: all four to read');
+  await throws(() => st.know(null, 0, [0]), /connect/, 'no unit: refused');
+  await st.know(dev, 0, [0, 1, 2, 5]);
+  eq(json(st.unknown(0, [0, 1, 2, 5])), '[]', 'known');
+  eq(json([st.peek(0, 5).lanes, st.peek(0, 0).lanes]), '[true,true]', 'an empty line\'s steps known too');
+
+  // track 1's T1-1 and T1-2 (M303) onto track 2's T1-2 (a zaq line there) and T1-3 (empty)
+  const two = st.takeLines(0, [0, 1]);
+  await st.know(dev, 1, [1, 2]);
+  hist.record(() => st.putLines(1, 1, two));
+  eq(st.summary(), '2 lines', 'two lines to send');
+  eq(json([st.peek(1, 1).img[REMAKE], st.peek(1, 2).made]), json([Q.NONE, true]), 'set as a zaq line; made');
+  hist.undo();
+  eq(st.chunks().length, 0, 'undone: nothing to send');
+  hist.redo();
+  let res = await st.send(dev);
+  eq(json([res.refused, res.notTaken]), '[[],[]]', 'all taken');
+  const got = u.lineBytes(Q.lineIndex(1, 2));
+  eq(json([...Q.readLane(got, Q.laneOf(got, L.PITCH)).slice(0, 4)]), json([45, 45, 57, 45]), 'track 2\'s T1-3: the acid line\'s notes');
+  eq(got[Q.L.ENGINE], 1, 'as a zaq line');
+
+  // T1-3 (32 steps) moved to T1-5 on the same track; undone, nothing to send
+  await st.know(dev, 0, [4]);
+  hist.record(() => st.moveLines(0, [2], 0, 4));
+  eq(st.summary(), '2 lines', 'one made, one emptied');
+  hist.undo();
+  eq(st.chunks().length, 0, 'undone');
+  hist.redo();
+  await st.send(dev);
+  eq(json([u.lines.has(Q.lineIndex(0, 2)), u.lineBytes(Q.lineIndex(0, 4))[Q.L.LENGTH]]), '[false,32]', 'moved on the unit');
+  // a run moved onto itself, one on: the first emptied, the rest put one on
+  await st.know(dev, 0, [0, 1, 2]);
+  const was = st.takeLines(0, [0, 1]);
+  hist.record(() => st.moveLines(0, [0, 1], 0, 1));
+  eq(json([st.peek(0, 0).img[Q.L.HAS], !Q.changedRange(st.peek(0, 2).img, Q.lineAs(was[1], 0), Q.LANES_AT, Q.LANES_END - Q.LANES_AT)]), '[0,true]', 'T1-1 emptied, T1-2 now at T1-3');
+  hist.undo();
+  eq(st.chunks().length, 0, 'undone');
+
+  // emptied: heads known are enough; a line made here, emptied, undone: its steps back
+  await st.know(dev, 3, [0], { lanes: false });
+  hist.record(() => st.clearLines(3, [0, 1]));
+  eq(json(st.chunks().map((c) => [c.addr, c.data.length])), json([[Q.lineAddr(3, 0), 1]]), 'byte 0 alone');
+  hist.undo();
+  await st.know(dev, 5, [0], { lanes: false });
+  hist.record(() => st.makeLine(5, 0, Q.M.GENERIC));
+  hist.record(() => Q.setStep(st.peek(5, 0).img, Q.laneOf(st.peek(5, 0).img, L.PITCH), 3, 72));
+  hist.record(() => st.clearLines(5, [0]));
+  eq(st.chunks().length, 0, 'made here, emptied: nothing to send');
+  hist.undo();
+  const back = st.peek(5, 0).img;
+  eq(json([back[Q.L.HAS], Q.stepAt(back, Q.laneOf(back, L.PITCH), 3)]), '[1,72]', 'undone: made again with its step');
+  hist.undo();
+  hist.undo();
+  st.tidy(); // as the app's undo: made with its steps unread, they go with the line
+  eq(st.chunks().length, 0, 'all undone');
+
+  // track 2 (Generic, two lines) onto track 7 (off, none)
+  await st.know(dev, 1, all);
+  await st.know(dev, 6, all);
+  eq(st.trackState(6), 'read', 'every head read: the track read');
+  hist.record(() => st.putTrack(6, st.takeTrack(1), 1));
+  eq(st.summary(), '1 track, 3 lines', 'its settings and three lines');
+  res = await st.send(dev);
+  eq(json(res.refused), '[]', 'taken');
+  eq(u.proj[Q.trackAddr(6) + Q.T.MACHINE], Q.M.GENERIC, 'a Generic now');
+  eqBytes(u.lineBytes(Q.lineIndex(6, 2)).subarray(Q.LANES_AT, Q.LANES_END), u.lineBytes(Q.lineIndex(1, 2)).subarray(Q.LANES_AT, Q.LANES_END), 'its T1-3 as track 2\'s');
+
+  // arr 2 into arr 6 (unused: written whole), arr 7's empty one into arr 3 (byte 0)
+  hist.record(() => st.putArr(5, st.takeArr(1)));
+  eq(json(st.chunks().map((c) => [c.addr, c.data.length])), json([[Q.arrAddr(5), Q.ARR_USED]]), 'made used: whole');
+  hist.record(() => st.putArr(2, st.takeArr(6)));
+  eq(st.chunks().filter((c) => c.addr === Q.arrAddr(2)).map((c) => c.data.length).join(), '1', 'cleared: byte 0');
+  await st.send(dev);
+  eqBytes(u.arrs.subarray(Q.arrAddr(5), Q.arrAddr(5) + Q.ARR_USED), u.arrs.subarray(Q.arrAddr(1), Q.arrAddr(1) + Q.ARR_USED), 'arr 6 as arr 2');
+  eq(u.arrs[Q.arrAddr(2)], 0, 'arr 3 unused');
+});
+
+test('copy and paste in the view (seqclip): asked before replacing, moving, deleting; what uses a line named; a moved line followed; steps by lane', async () => {
+  const fw = [0, 49];
+  const L = Q.LANE;
+  const mock = new MockBcr32(demoImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
+  const dev = connect(mock);
+  const st = new SeqStore();
+  st.connected(fw);
+  await st.readAll(dev);
+  const hist = new History(M.blankImage(), { regions: () => st.regions() });
+  const said = [];
+  const S = { seq: st, sv: { tab: 'tracks', track: 0, line: 0, ask: null }, conn: { dev }, job: null };
+  const jobs = [];
+  const clip = seqClip({
+    S, job: (label, fn) => (jobs.push(label), fn({ cancelled: false, done: 0, total: 0 })), edit: (fn, o) => hist.record(fn, o),
+    render: () => {}, say: (t) => said.push(t), showError: (e) => said.push(`! ${e.message}`),
+  });
+  const last = () => said[said.length - 1];
+  const yes = async () => {
+    const a = S.sv.ask;
+    assert(a, 'asked');
+    S.sv.ask = null;
+    await a.go();
+  };
+  eq(lineNames([0]), 'T1-1', 'one');
+  eq(lineNames([2, 3, 4]), 'T1-3–T1-5', 'a run');
+  eq(lineNames([0, 17]), 'T1-1, T2-2', 'a few');
+
+  await clip.copyLines(0, [0, 1]);
+  eq(jobs.length, 1, 'read in one job');
+  eq(S.clip.lines.lines.length, 2, 'two copied');
+  await clip.pasteLines(0, 2);
+  eq(S.sv.ask?.text, 'Replace T1-3?', 'T1-3 holds something: asked');
+  eq(st.chunks().length, 0, 'nothing yet');
+  await yes();
+  eq(st.summary(), '2 lines', 'pasted after the yes');
+  assert(/^Pasted T1-3–T1-4: 2 lines to send/.test(last()), last());
+  eq(json([S.sv.line, S.sv.lsel.a]), '[2,3]', 'the lines pasted picked');
+  hist.undo();
+
+  // onto another machine's track, past the last line: as its lines, the rest left out
+  await clip.pasteLines(2, 63);
+  assert(/^Pasted T4-16 \(as Knights Sampler lines\); 1 past T4-16 left out/.test(last()), last());
+  hist.undo();
+
+  // what uses track 1's T1-1: arr 1 (its line and chain), the track's chain
+  const used = usedBy(st, 0, [0]);
+  assert(used.includes('arr 1') && used.includes('the track\'s chain'), json(used));
+  eq(json(usedBy(st, 0, [2])), '["arr 2"]', 'T1-3: arr 2');
+  await clip.deleteLines(0, [0, 5]);
+  assert(/^Delete T1-1\? Used: arr 1, the track's chain/.test(S.sv.ask.text), S.sv.ask.text);
+  await yes();
+  eq(st.peek(0, 0).img[Q.L.HAS], 0, 'emptied');
+  hist.undo();
+  await clip.deleteLines(0, [5]);
+  eq(json([S.sv.ask, last()]), json([null, 'T1-6: empty already.']), 'nothing to delete: not asked');
+
+  // moved: asked, then followed (the clipboard where it went); changed since copied: refused
+  await clip.copyLines(0, [2]);
+  await clip.moveLines(1, 5);
+  assert(/^Move T1-3 of track 1 to T1-6\? Used: arr 2\.$/.test(S.sv.ask.text), S.sv.ask.text);
+  await yes();
+  eq(json([st.peek(0, 2).img[Q.L.HAS], st.peek(1, 5).img[Q.L.HAS]]), '[0,1]', 'moved');
+  eq(json([S.clip.lines.t, S.clip.lines.ns]), '[1,[5]]', 'the clipboard follows it');
+  hist.undo();
+  await clip.copyLines(1, [0]);
+  hist.record(() => Q.setLine(st.peek(1, 0).img, 'length', 5));
+  await clip.moveLines(1, 9);
+  assert(/^! T1-1 of track 2 changed since copied/.test(last()), last());
+  hist.undo();
+
+  // a track pasted: always asked; an arrangement pasted over a used one: asked, over an unused one not
+  await clip.copyTrack(1);
+  await clip.pasteTrack(6);
+  eq(S.sv.ask.text, 'Replace track 7 with track 2?', 'asked');
+  await yes();
+  eq(st.summary(), '1 track, 2 lines', 'track 7 as track 2');
+  hist.undo();
+  clip.copyArr(0);
+  clip.pasteArr(1);
+  eq(S.sv.ask.text, 'Replace arr 2?', 'a used one: asked');
+  S.sv.ask = null;
+  clip.pasteArr(9);
+  eq(json([S.sv.ask, st.summary()]), json([null, '1 arrangement']), 'an unused one: pasted');
+  hist.undo();
+
+  // steps: PITCH 1-4 of track 1's T1-1 into track 2's T1-1 from step 5; every lane; a line without the lane
+  await st.know(dev, 1, [0]);
+  await st.know(dev, 4, [0]);
+  clip.copySteps(0, 0, L.PITCH, [0, 1, 2, 3], 'PITCH');
+  clip.pasteSteps(1, 0, 4);
+  const g = st.peek(1, 0).img;
+  eq(json([...Q.readLane(g, Q.laneOf(g, L.PITCH)).slice(3, 9)]), json([60, 45, 45, 57, 45, 60]), 'PITCH 5-8 the acid line\'s');
+  eq(json(S.sv.sel), json({ t: 1, n: 0, id: L.PITCH, a: 4, b: 7 }), 'the steps pasted picked');
+  clip.pasteSteps(4, 0, 0);
+  assert(/^T1-1 has no PITCH lane/.test(last()), last());
+  clip.copySteps(0, 0, 0, [0, 1], '');
+  eq(json([S.clip.steps.all, S.clip.steps.lanes.length]), json([true, Q.NOTE_VIEW.length]), 'every lane');
+  clip.pasteSteps(1, 0, 62);
+  eq(S.sv.sel.b, 63, 'past step 64 left out');
+});
 
 test('0.49 protocol: 50 and 51, the view spaces, space 7\'s names', () => {
   const c = P.decodeCommand(P.host.project(P.PROJECT_OP.COPY, 3, 9));

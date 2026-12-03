@@ -3,13 +3,16 @@
 // change goes through ctx.edit (one undo step, collected until Send).
 //
 // ctx: {S, edit(fn, {key, label}), render(), need(t, n), retry() (a read cancelled or failed),
-//       ui: {numField, selectField, check}, note: null or the reason it can't show (firmware, offline)}
+//       ui: {numField, selectField, check}, note: null or the reason it can't show (firmware, offline),
+//       clip: seqclip.js's copy, paste, move and delete}
 // What the unit's firmware lacks (S.seq.fw, seq.js fwHas) isn't shown. From 0.46 a line's steps
-// are edited too (seqops.js): a cell picks a step of a lane, the bar above the grid sets it.
+// are edited too (seqops.js): a cell picks a step of a lane, the bar above the grid sets it. Lines
+// are picked one, or a run with shift (S.sv.lsel: its anchor), to copy, paste, move or delete.
 
 import { h } from './dom.js';
 import * as Q from './seq.js';
 import * as O from './seqops.js';
+import { lineNames } from './seqclip.js';
 
 const range = (a, b) => Array.from({ length: b - a }, (_, k) => a + k);
 const bpm = (v) => (v / 100).toFixed(2);
@@ -20,6 +23,9 @@ let ui;
 let S;
 const has = (since) => Q.fwHas(S.seq.fw, since);
 const paused = (key) => S.seqPaused?.key === key;
+// copy, paste, move and delete of lines and tracks (ctx.clip): 0.48 (lines emptied, made again)
+const canClip = () => !!ctx.clip && has(48) && !S.seq.readOnly;
+const busy = () => !!S.job;
 
 export function seqView(c) {
   ctx = c;
@@ -33,12 +39,54 @@ export function seqView(c) {
   const tabs = [['project', 'Project', seq.projectDirty()], ['tracks', 'Tracks', seq.tracksDirty()], ['arrs', 'Arrangements', range(0, Q.ARRS).some((a) => seq.arrDirty(a))]];
   const bar = h('div', { class: 'sq-bar' },
     h('div', { class: 'tabs pages sq-tabs' }, tabs.map(([k, label, dirty]) =>
-      h('button', { class: (sv.tab === k ? 'on' : '') + (dirty ? ' dirty' : ''), onclick: () => ((sv.tab = k), ctx.render()) }, h('b', {}, label)))),
+      h('button', { class: (sv.tab === k ? 'on' : '') + (dirty ? ' dirty' : ''), onclick: () => ((sv.tab = k), (sv.ask = null), ctx.render()) }, h('b', {}, label)))),
     seq.readOnly ? h('span', { class: 'sq-now', title: `Its layout: version ${p.version}, ${p.tracks} tracks of ${p.trackBytes} bytes, ${p.arrs} arrangements, ${p.lines} lines. This editor knows version 1, 16 of 32, 64, 64.` }, 'read-only') : null,
     h('span', { class: 'sq-now', title: 'On the BCR32: the arrangement recalled last, the tempo playing' },
       `${Q.arrName(p.arrLast)} · ${bpm(p.tempoNow)} BPM`));
   const body = sv.tab === 'project' ? projectTab(p) : sv.tab === 'arrs' ? arrsTab(p) : tracksTab(p);
   return [bar, body];
+}
+
+// ⌘C, ⌘V, ⌫ and Escape in the view (app.js passes them on): the steps picked in the grid while
+// it has the focus, else the lines picked, or the arrangement shown. True: taken.
+export function seqKey(kind) {
+  if (!ctx || !S.seq.loaded || ctx.note) return false;
+  const sv = S.sv;
+  if (kind === 'escape') {
+    if (!sv.ask) return false;
+    sv.ask = null;
+    ctx.render();
+    return true;
+  }
+  if (busy()) return kind !== 'delete';
+  if (sv.tab === 'arrs') {
+    if (kind === 'copy' && Q.readArr(S.seq.arrs.img, sv.arr).used) ctx.clip.copyArr(sv.arr);
+    else if (kind === 'paste' && S.clip?.arr) ctx.clip.pasteArr(sv.arr);
+    else return false;
+    return true;
+  }
+  if (sv.tab !== 'tracks') return false;
+  const t = sv.track;
+  if (document.activeElement?.closest?.('.sq-grid-wrap')) {
+    const n = sv.line;
+    const r = S.seq.peek(t, n);
+    if (!r?.lanes || kind === 'delete' || !has(46) || S.seq.readOnly) return false;
+    const lanes = O.machineLanes(Q.readTrack(S.seq.proj.img, t).machine).filter((l) => Q.laneOf(r.img, l.id) >= 0);
+    const sel = selOf(t, n, lanes);
+    if (!sel) return false;
+    if (kind === 'copy') ctx.clip.copySteps(t, n, sel.id, sel.steps, lanes.find((l) => l.id === sel.id)?.name ?? '');
+    else if (S.clip?.steps) ctx.clip.pasteSteps(t, n, sel.steps[0]);
+    else return false;
+    queueMicrotask(() => document.querySelector('.sq-grid-wrap')?.focus({ preventScroll: true }));
+    return true;
+  }
+  if (!canClip()) return false;
+  const picked = lineSel(t);
+  if (kind === 'copy') ctx.clip.copyLines(t, picked);
+  else if (kind === 'paste' && S.clip?.lines) ctx.clip.pasteLines(t, picked[0]);
+  else if (kind === 'delete') ctx.clip.deleteLines(t, picked);
+  else return false;
+  return true;
 }
 
 // ---------------------------------------------------------------- shared bits
@@ -62,6 +110,15 @@ function chainWith(chain, end, v) {
 const notRead = (text) => h('p', { class: 'hint' }, text, ' ', h('button', { class: 'small', onclick: () => ctx.retry() }, 'Read'));
 const trackLabel = (t) => `${t + 1} ${Q.MACHINE_SHORT[Q.readTrack(S.seq.proj.img, t).machine] ?? '?'}`;
 const lineOptions = (none = false) => [...(none ? [{ value: Q.NONE, label: 'none' }] : []), ...range(0, Q.LINES).map((n) => ({ value: n, label: Q.lineName(n) }))];
+// A question before a paste, move or delete (seqclip.js ask): its row in the box it came from
+function askRow(box, key) {
+  const x = S.sv.ask;
+  if (!x || x.box !== box || x.key !== key) return null;
+  return h('div', { class: 'sq-ask' }, h('span', {}, x.text),
+    h('button', { class: 'small danger', disabled: busy(), onclick: () => ((S.sv.ask = null), x.go()) }, x.button),
+    h('button', { class: 'small', onclick: () => ((S.sv.ask = null), ctx.render()) }, 'Cancel'));
+}
+const tools = (...items) => h('div', { class: 'sq-tools' }, items);
 
 // ---------------------------------------------------------------- project
 
@@ -135,6 +192,8 @@ function tracksTab(p) {
       onclick: () => {
         sv.track = k;
         sv.line = x.playing < Q.LINES ? x.playing : 0;
+        sv.lsel = null;
+        sv.ask = null;
         ctx.render();
       },
     }, h('b', {}, k + 1), h('span', {}, Q.MACHINE_SHORT[x.machine] ?? '?'), h('small', {}, x.muted ? 'muted' : Q.lineName(x.playing)));
@@ -189,7 +248,14 @@ function trackBox(t, tr) {
   }
   rows.push(srow('Playing', h('span', { class: 'ro' }, Q.lineName(tr.playing)), { title: 'Read-only' }));
   rows.push(chainRow('tchain', tr.chain, (v) => set('chain')(v), ch(Q.T.CHAIN, 2)));
-  return box(`Track ${t + 1}`, h('div', { class: 'fields' }, rows));
+  const c = S.clip?.track;
+  const bar = canClip() ? tools(
+    h('button', { class: 'small', disabled: busy(), title: 'Its settings and its 64 lines', onclick: () => ctx.clip.copyTrack(t) }, 'Copy'),
+    h('button', { class: 'small', disabled: busy() || !c, title: c ? `Track ${c.t + 1} copied: its settings and lines here` : 'Nothing copied',
+      onclick: () => ctx.clip.pasteTrack(t) }, 'Paste'),
+    h('button', { class: 'small danger-outline', disabled: busy(), title: 'Empties its 64 lines; Send deletes them on the BCR32', onclick: () => ctx.clip.deleteLines(t, range(0, Q.LINES)) }, 'Delete lines'),
+    c ? h('span', { class: 'hint' }, `track ${c.t + 1} copied`) : null) : null;
+  return box(`Track ${t + 1}`, [h('div', { class: 'fields' }, rows), bar, askRow('track', `track${t}`)]);
 }
 
 // A chain: first and last line (first before last), or none
@@ -202,9 +268,25 @@ function chainRow(key, chain, onSet, dirty, enabled = true) {
   ], { dirty, enabled, title: 'Lines first to last, each once through, then the first again' });
 }
 
+// The lines picked on track t: the one shown, or the run from the anchor to it (shift-click)
+function lineSel(t) {
+  const x = S.sv.lsel;
+  const n = S.sv.line ?? 0;
+  if (!x || x.t !== t || x.a === n) return [n];
+  return range(Math.min(x.a, n), Math.max(x.a, n) + 1);
+}
+function pickLine(t, n, extend) {
+  const x = S.sv.lsel;
+  S.sv.lsel = { t, a: extend ? (x?.t === t ? x.a : S.sv.line ?? n) : n };
+  S.sv.line = n;
+  S.sv.ask = null;
+  ctx.render();
+}
+
 function linesBox(t, tr) {
   const seq = S.seq;
   const state = seq.trackState(t);
+  const picked = lineSel(t);
   const cells = range(0, 4).map((bank) => h('div', { class: 'sq-prow' },
     h('span', { class: 'sq-plabel' }, `T${bank + 1}`),
     range(0, 16).map((k) => {
@@ -212,18 +294,36 @@ function linesBox(t, tr) {
       const r = seq.peek(t, n);
       const head = r?.head ? Q.readHead(r.img) : null;
       const inChain = tr.chain && n >= tr.chain[0] && n <= tr.chain[1];
-      const cls = 'sq-cell' + (n === S.sv.line ? ' sel' : '') + (!head ? ' unknown' : head.has ? ' has' : '') + (head?.unsaved ? ' unsaved' : '')
+      const cls = 'sq-cell' + (n === S.sv.line ? ' sel' : picked.length > 1 && picked.includes(n) ? ' rng' : '') + (!head ? ' unknown' : head.has ? ' has' : '') + (head?.unsaved ? ' unsaved' : '')
         + (n === tr.playing ? ' playing' : '') + (inChain ? ' chain' : '') + (S.seq.lineDirty(t, n) ? ' dirty' : '');
       const what = !head ? 'not read' : head.has ? `${head.length} steps${head.unsaved ? ', unsaved' : ''}` : 'empty';
       return h('button', { class: cls, title: `${Q.lineName(n)}: ${what}${n === tr.playing ? ', playing' : ''}${inChain ? ', in the chain' : ''}`,
-        onclick: () => ((S.sv.line = n), ctx.render()) }, k + 1);
+        onclick: (ev) => pickLine(t, n, ev.shiftKey) }, k + 1);
     })));
   const legend = h('div', { class: 'sq-legend' },
     h('span', { class: 'sq-cell has' }, ''), 'holds',
     h('span', { class: 'sq-cell has playing' }, ''), 'playing',
     h('span', { class: 'sq-cell has unsaved' }, ''), 'unsaved',
     h('span', { class: 'sq-cell' }, ''), 'empty');
-  return box('Lines', [h('div', { class: 'sq-picker' }, cells), legend], {
+  let bar = null;
+  if (canClip()) {
+    const c = S.clip?.lines;
+    const at = picked[0];
+    const held = picked.some((n) => {
+      const r = seq.peek(t, n);
+      return !r?.head || r.img[Q.L.HAS] === 1;
+    });
+    const from = c ? `${lineNames(c.ns)}${c.t !== t ? ` of track ${c.t + 1}` : ''}` : '';
+    bar = tools(
+      h('button', { class: 'small', disabled: busy(), title: `${lineNames(picked)} (⌘C); shift-click picks a run`, onclick: () => ctx.clip.copyLines(t, picked) }, 'Copy'),
+      h('button', { class: 'small', disabled: busy() || !c, title: c ? `${from} from ${Q.lineName(at)} on (⌘V)` : 'Nothing copied', onclick: () => ctx.clip.pasteLines(t, at) }, 'Paste'),
+      h('button', { class: 'small', disabled: busy() || !c || (c.t === t && c.ns[0] === at), title: c ? `${from} to ${Q.lineName(at)} on, emptied where they were` : 'Nothing copied',
+        onclick: () => ctx.clip.moveLines(t, at) }, 'Move here'),
+      h('button', { class: 'small danger-outline', disabled: busy() || !held, title: `${lineNames(picked)} (⌫): Send deletes ${picked.length > 1 ? 'them' : 'it'} on the BCR32`,
+        onclick: () => ctx.clip.deleteLines(t, picked) }, 'Delete'),
+      h('span', { class: 'hint' }, [picked.length > 1 ? lineNames(picked) : '', from ? `${from} copied` : ''].filter(Boolean).join(' · ')));
+  }
+  return box('Lines', [h('div', { class: 'sq-picker' }, cells), bar, askRow('lines', `lines${t}`), legend], {
     cls: 'lines',
     extra: state === 'stale' ? h('span', { class: 'hint' }, ' · changed on the unit') : !state && !paused(`${t}/h`) ? h('span', { class: 'hint' }, ' · not read') : null,
   });
@@ -284,15 +384,20 @@ function stepsBox(t, n, tr) {
   const colCls = (i) => [Q.inLoop(hd, i) ? '' : 'out', muteK >= 0 && Q.stepAt(img, muteK, i) === 0 ? 'muted' : '', skipK >= 0 && Q.stepAt(img, skipK, i) ? 'skip' : '',
     i === hd.start ? 'first' : '', i % 4 === 0 ? 'beat' : ''].filter(Boolean).join(' ');
   const changed = (k, i) => !!r.dev && r.dev[Q.L.HAS] === 1 && Q.changedRange(img, r.dev, Q.laneAddr(k) + 2 * i, 2);
+  const allPicked = (i) => sel?.id === ALL && sel.steps.includes(i);
   const table = h('table', { class: 'sq-grid' + (editable ? ' edit' : '') },
-    h('thead', {}, h('tr', {}, h('th', {}, ''), cols.map((i) => h('th', { class: colCls(i) }, i + 1)))),
+    h('thead', {}, h('tr', {}, h('th', {}, ''), cols.map((i) => h('th', {
+      class: [colCls(i), allPicked(i) ? 'pick' : ''].filter(Boolean).join(' '),
+      title: editable ? `Step ${i + 1}, every lane` : null,
+      onclick: editable ? (ev) => pick(t, n, ALL, i, ev.shiftKey) : null,
+    }, i + 1)))),
     h('tbody', {}, lanes.map((l) => h('tr', {},
       h('th', { class: 'lane' + (sel?.id === l.id ? ' on' : ''), title: `key ${l.key}` }, l.name),
       cols.map((i) => {
         const v = Q.stepAt(img, l.k, i);
         const c = Q.laneCell(l.id, v, lctx);
         const gl = c.glide || (l.id === Q.LANE.PITCH && slideK >= 0 && Q.stepAt(img, slideK, i));
-        const picked = sel && sel.id === l.id && sel.steps.includes(i);
+        const picked = sel && (sel.id === l.id || sel.id === ALL) && sel.steps.includes(i);
         return h('td', {
           class: [colCls(i), c.dim ? 'dim' : '', gl ? 'gl' : '', picked ? 'pick' : '', changed(l.k, i) ? 'chg' : ''].filter(Boolean).join(' '),
           title: `${l.name} ${i + 1}: ${c.title}`,
@@ -300,17 +405,19 @@ function stepsBox(t, n, tr) {
         }, c.t);
       })))));
   const wrap = h('div', { class: 'sq-grid-wrap', tabindex: editable ? 0 : null, onkeydown: editable ? (ev) => gridKey(ev, t, n, tr, lanes) : null }, table);
-  const bar = editable ? editBar(t, n, tr, sel, val) : null;
+  const bar = editable ? editBar(t, n, tr, sel, val, lanes) : null;
   const note = !has(46) ? h('p', { class: 'hint' }, 'Firmware 0.46 or later edits the steps here.') : null;
   return h('section', { class: 'sq-steps' }, head, bar, wrap, note);
 }
 
 // ---- editing the steps (0.46): the selection, the bar, the keys
 
-// The selection on this line: {id, steps (0-based, in order)}; none or another line's: null
+// The selection on this line: {id (ALL: every lane, picked by a step's number), steps (0-based,
+// in order)}; none or another line's: null
+const ALL = 0;
 function selOf(t, n, lanes) {
   const x = S.sv.sel;
-  if (!x || x.t !== t || x.n !== n || !lanes.some((l) => l.id === x.id)) return null;
+  if (!x || x.t !== t || x.n !== n || (x.id !== ALL && !lanes.some((l) => l.id === x.id))) return null;
   const lo = Math.min(x.a, x.b);
   const hi = Math.max(x.a, x.b);
   return { id: x.id, a: x.a, steps: range(lo, hi + 1) };
@@ -333,6 +440,13 @@ function setSteps(t, n, sel, v, name) {
     for (const i of sel.steps) Q.setStep(img, k, i, v);
   });
 }
+// Every lane of the steps picked at its default
+function clearSteps(t, n, sel, lanes) {
+  stepEdit(t, n, 'steps default', null, (img) => {
+    for (const l of lanes) for (const i of sel.steps) Q.setStep(img, Q.laneOf(img, l.id), i, Q.laneDefault(l.id));
+  });
+}
+const stepsName = (sel) => (sel.steps.length > 1 ? `steps ${sel.steps[0] + 1}–${sel.steps[sel.steps.length - 1] + 1}` : `step ${sel.steps[0] + 1}`);
 function nudgeSteps(t, n, tr, sel, dir, name) {
   stepEdit(t, n, name, `nudge${t}/${n}/${sel.id}`, (img) => {
     const k = Q.laneOf(img, sel.id);
@@ -348,12 +462,19 @@ function gridKey(ev, t, n, tr, lanes) {
   const move = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[ev.key];
   if (move) {
     ev.preventDefault();
-    const li = Math.max(0, Math.min(lanes.length - 1, lanes.indexOf(lane) + move[0]));
+    const li = Math.max(0, Math.min(lanes.length - 1, lanes.indexOf(lane) + move[0])); // from every lane: the first
     const b = Math.max(0, Math.min(Q.STEPS - 1, x.b + move[1]));
     S.sv.sel = ev.shiftKey && !move[0] ? { ...x, b } : { t, n, id: lanes[li].id, a: b, b };
     S.sv.page = b >= 32 ? 1 : 0;
     ctx.render();
     queueMicrotask(() => document.querySelector('.sq-grid-wrap')?.focus({ preventScroll: true }));
+    return;
+  }
+  if (sel.id === ALL) {
+    if (ev.key === 'Delete' || ev.key === 'Backspace') {
+      ev.preventDefault();
+      clearSteps(t, n, sel, lanes);
+    }
     return;
   }
   if (ev.key === '+' || ev.key === '=' || ev.key === '-') {
@@ -366,22 +487,30 @@ function gridKey(ev, t, n, tr, lanes) {
 }
 
 // The bar: what's picked, a control for its lane (showing the first step's value), − + Default
-function editBar(t, n, tr, sel, val) {
-  if (!sel) return h('div', { class: 'sq-editbar hint' }, 'Pick a step to edit it; shift-click a range along a lane. Keys: arrows, + −, Delete.');
+function editBar(t, n, tr, sel, val, lanes) {
+  if (!sel) return h('div', { class: 'sq-editbar hint' }, 'Pick a step to edit it; shift-click a range along a lane; a step\'s number picks every lane. Keys: arrows, + −, Delete, ⌘C ⌘V.');
   const id = sel.id;
+  const cs = S.clip?.steps;
+  const clip = [
+    h('button', { class: 'small', title: '⌘C', onclick: () => ctx.clip.copySteps(t, n, id, sel.steps, id === ALL ? '' : lanes.find((l) => l.id === id)?.name) }, 'Copy'),
+    h('button', { class: 'small', disabled: !cs, title: cs ? `From step ${sel.steps[0] + 1} on (⌘V)` : 'Nothing copied', onclick: () => ctx.clip.pasteSteps(t, n, sel.steps[0]) }, 'Paste'),
+  ];
+  if (id === ALL) {
+    return h('div', { class: 'sq-editbar' }, h('b', {}, 'Every lane'), h('span', { class: 'hint' }, stepsName(sel)),
+      h('button', { class: 'small', title: 'Each lane\'s default (Delete)', onclick: () => clearSteps(t, n, sel, lanes) }, 'Default'), ...clip);
+  }
   const lane = O.machineLanes(tr.machine).find((l) => l.id === id);
   const v = val(id, sel.a);
   const set = (x) => setSteps(t, n, sel, x, lane.name);
-  const steps = sel.steps.length > 1 ? `steps ${sel.steps[0] + 1}–${sel.steps[sel.steps.length - 1] + 1}` : `step ${sel.a + 1}`;
   const control = laneControl(id, v, set, tr.machine);
   return h('div', { class: 'sq-editbar' },
-    h('b', {}, lane.name), h('span', { class: 'hint' }, steps),
+    h('b', {}, lane.name), h('span', { class: 'hint' }, stepsName(sel)),
     control,
     h('button', { class: 'small', title: 'A notch down (−)', onclick: () => nudgeSteps(t, n, tr, sel, -1, lane.name) }, '−'),
     h('button', { class: 'small', title: 'A notch up (+)', onclick: () => nudgeSteps(t, n, tr, sel, 1, lane.name) }, '+'),
     id === Q.LANE.PITCH && tr.machine !== Q.M.KNIGHTS ? h('button', { class: 'small', title: 'An octave down', onclick: () => set(Math.max(0, v - 12)) }, '−oct') : null,
     id === Q.LANE.PITCH && tr.machine !== Q.M.KNIGHTS ? h('button', { class: 'small', title: 'An octave up', onclick: () => set(Math.min(127, v + 12)) }, '+oct') : null,
-    h('button', { class: 'small', title: 'The lane\'s default (Delete)', onclick: () => set(Q.laneDefault(id)) }, 'Default'));
+    h('button', { class: 'small', title: 'The lane\'s default (Delete)', onclick: () => set(Q.laneDefault(id)) }, 'Default'), ...clip);
 }
 
 // A control for a lane's value: a list, a number, a toggle; set(value) on change
@@ -466,7 +595,7 @@ function arrsTab(p) {
       const x = bank * 16 + k;
       const used = seq.arrs.img[Q.arrAddr(x)] === 1;
       const cls = 'sq-cell' + (x === a ? ' sel' : '') + (used ? ' has' : '') + (x === p.arrLast ? ' playing' : '') + (seq.arrDirty(x) ? ' dirty' : '');
-      return h('button', { class: cls, title: `${Q.arrName(x)}${used ? '' : ': empty'}${x === p.arrLast ? ', recalled last' : ''}`, onclick: () => ((sv.arr = x), ctx.render()) }, x + 1);
+      return h('button', { class: cls, title: `${Q.arrName(x)}${used ? '' : ': empty'}${x === p.arrLast ? ', recalled last' : ''}`, onclick: () => ((sv.arr = x), (sv.ask = null), ctx.render()) }, x + 1);
     }))));
   return [box('Arrangements', picker, { cls: 'arrpick' }), h('div', { class: 'sq-cols' }, arrBox(a, p), arrTracks(a))];
 }
@@ -478,9 +607,13 @@ function arrBox(a, p) {
   const base = Q.arrAddr(a);
   const set = (name) => (v) => ctx.edit(() => Q.setArr(img, a, name, v), { key: `a${a}${name}`, label: `${Q.arrName(a)} ${name}` });
   const title = Q.arrName(a);
+  const c = S.clip?.arr;
+  const paste = ctx.clip ? h('button', { class: 'small', disabled: !c, title: c ? `${Q.arrName(c.a)} here (⌘V)` : 'Nothing copied', onclick: () => ctx.clip.pasteArr(a) }, 'Paste') : null;
+  const copied = c ? h('span', { class: 'hint' }, `${Q.arrName(c.a)} copied`) : null;
   if (!ar.used) {
     return box(title, [h('p', { class: 'hint' }, 'Empty.'),
-      h('button', { class: 'small', title: 'Every track set, the project\'s tempo (as the BCR32 makes one)', onclick: () => ctx.edit(() => S.seq.useArr(a), { label: `use ${Q.arrName(a)}` }) }, 'Use')], { cls: 'arr' });
+      tools(h('button', { class: 'small', title: 'Every track set, the project\'s tempo (as the BCR32 makes one)', onclick: () => ctx.edit(() => S.seq.useArr(a), { label: `use ${Q.arrName(a)}` }) }, 'Use'),
+        paste, copied)], { cls: 'arr' });
   }
   return box(title, [h('div', { class: 'fields' },
     srow('Tempo', [
@@ -488,8 +621,10 @@ function arrBox(a, p) {
       bpmField('atempo', ar.ownTempo ? ar.tempo : p.tempo, set('tempo'), !ar.ownTempo),
     ], { dirty: r.changed(base + Q.A.OWN_TEMPO, 3), hint: ar.ownTempo ? 'BPM' : 'the project\'s' })),
   a === p.arrLast ? h('p', { class: 'hint' }, 'Recalled last.') : null,
-  h('button', { class: 'small danger-outline', title: 'Send deletes it on the BCR32, its saved version too. ⌘Z here brings it back.',
-    onclick: () => ctx.edit(() => S.seq.clearArr(a), { label: `clear ${Q.arrName(a)}` }) }, 'Clear')],
+  tools(ctx.clip ? h('button', { class: 'small', title: '⌘C', onclick: () => ctx.clip.copyArr(a) }, 'Copy') : null, paste,
+    h('button', { class: 'small danger-outline', title: 'Send deletes it on the BCR32, its saved version too. ⌘Z here brings it back.',
+      onclick: () => ctx.edit(() => S.seq.clearArr(a), { label: `clear ${Q.arrName(a)}` }) }, 'Clear'), copied),
+  askRow('arr', `arr${a}`)],
   { cls: 'arr', extra: r.changed(base + Q.A.USED) ? h('span', { class: 'dot' }) : null });
 }
 
