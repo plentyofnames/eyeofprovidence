@@ -43,6 +43,7 @@ const S = {
   pjName: '', // the name in the Projects view's field
   pending: null, // {name, seq}: a project's sequencer opened offline, opened when a BCR32 connects
   saveSeq: false, // a project's sequencer opened: Send ends with SAVE (0.48), so the unit keeps it
+  cp: null, // copying from a project in the folder: {file, name, seq, st, sn (null: the whole track), dt, dn}
   conn: null, // {dev, kind, name, info}
   devState: null, // {mode, page} as the BCR32 last said
   mock: null,
@@ -851,6 +852,7 @@ function projectsView() {
   out.push(h('div', { class: 'pj-save' }, nameField,
     h('button', { id: 'pjsave', class: 'primary', disabled: busy, onclick: saveProject }, saveLabel()),
     h('span', { class: 'hint' }, what)));
+  if (S.cp) out.push(copyView());
   const list = f.list ?? [];
   if (!list.length) out.push(h('p', { class: 'hint' }, f.list ? 'No projects here yet.' : 'Reading…'));
   else {
@@ -862,9 +864,126 @@ function projectsView() {
         h('button', { disabled: busy || !!item.error, onclick: () => openFromFolder(item, 'both') }, 'Open'),
         h('button', { disabled: busy || !item.hasSeq, onclick: () => openFromFolder(item, 'seq'), title: 'Only its sequencer' }, 'Sequencer'),
         h('button', { disabled: busy || !item.hasPages, onclick: () => openFromFolder(item, 'pages'), title: 'Only its pages' }, 'Pages'),
+        h('button', { class: S.cp?.file === item.file ? 'on' : '', disabled: busy || !item.hasSeq, onclick: () => copyFrom(item), title: 'Copy a line or a track from it' }, 'Copy from'),
         h('button', { class: 'danger-outline', disabled: busy, onclick: () => deleteProject(item), title: `To ${f.name}/Deleted` }, 'Delete'))))));
   }
   return h('div', { class: 'projects' }, out);
+}
+
+// ---- copying from another project
+
+// A line or a whole track of a project in the folder, copied into the editor's sequencer (one undo
+// step; Send puts it on the unit): a line becomes a line of the track's machine here, its lanes
+// kept by id; a track brings its settings and its 64 lines. What it lands on is read first (0.48).
+// The arrangements stay as they are.
+async function copyFrom(item) {
+  try {
+    const p = F.decode(await S.projects.read(item.file));
+    if (!p.seq) return say(`${item.name}: no sequencer in it.`, 'error');
+    const first = Math.min(...p.seq.lines.keys());
+    const st = Number.isFinite(first) ? Math.floor(first / Q.LINES) : 0;
+    const sn = Number.isFinite(first) ? first % Q.LINES : null;
+    S.cp = { file: item.file, name: p.name || item.name, seq: p.seq, st, sn, dt: st, dn: sn ?? 0 };
+  } catch (e) {
+    showError(e);
+  }
+  renderAll();
+}
+
+const cpWhat = (c) => `${c.sn === null ? `track ${c.st + 1}` : `${Q.lineName(c.sn)} of track ${c.st + 1}`}`;
+const cpTo = (c) => (c.sn === null ? `track ${c.dt + 1}` : `${Q.lineName(c.dn)} of track ${c.dt + 1}`);
+
+async function copyNow() {
+  const c = S.cp;
+  if (!c || !seq48() || !S.seq.loaded) return;
+  const whole = c.sn === null;
+  const ns = whole ? range(0, Q.LINES) : [c.dn];
+  try {
+    await job(`Reading ${whole ? `track ${c.dt + 1}` : Q.lineName(c.dn)}`, async (j) => {
+      j.total = ns.length;
+      for (const n of ns) {
+        if (j.cancelled || !S.conn) throw new Error('Copy cancelled.');
+        await S.seq.readLine(S.conn.dev, c.dt, n, true);
+        j.done++;
+        progress();
+      }
+    });
+    if (whole) S.seq.tracks.set(c.dt, 'read');
+    const step = seqEdit(() => (whole ? S.seq.putTrack(c.dt, c.seq, c.st) : S.seq.putLine(c.dt, c.dn, c.seq.lines.get(Q.lineIndex(c.st, c.sn)))),
+      { label: `copy ${cpWhat(c)} of ${c.name}` });
+    if (step) say(`Copied ${cpWhat(c)} of ${c.name} to ${cpTo(c)}: ${S.seq.summary()} to send.`, 'ok');
+    else say(`${cpTo(c)} holds that already.`);
+  } catch (e) {
+    showError(e);
+  }
+  renderAll();
+}
+
+function copyView() {
+  const c = S.cp;
+  const busy = !!S.job;
+  const src = c.seq;
+  const held = (t, n) => src.lines.has(Q.lineIndex(t, n));
+  const count = (t) => range(0, Q.LINES).filter((n) => held(t, n)).length;
+  const strip = (cur, proj, sub, pick) => h('div', { class: 'sq-strip' }, range(0, Q.TRACKS).map((k) => {
+    const x = Q.readTrack(proj, k);
+    return h('button', { class: 'sq-trk' + (k === cur ? ' on' : '') + (x.machine === Q.M.OFF ? ' off' : ''), disabled: busy,
+      title: `Track ${k + 1}: ${Q.MACHINES[x.machine] ?? '?'}`, onclick: () => (pick(k), renderAll()) },
+    h('b', {}, k + 1), h('span', {}, Q.MACHINE_SHORT[x.machine] ?? '?'), h('small', {}, sub(k)));
+  }));
+  const grid = (cur, cls, title, pick, enabled) => h('div', { class: 'sq-picker' }, range(0, 4).map((bank) => h('div', { class: 'sq-prow' },
+    h('span', { class: 'sq-plabel' }, `T${bank + 1}`),
+    range(0, 16).map((k) => {
+      const n = bank * 16 + k;
+      return h('button', { class: 'sq-cell' + cls(n) + (n === cur ? ' sel' : ''), disabled: busy || !enabled(n), title: `${Q.lineName(n)}: ${title(n)}`,
+        onclick: () => (pick(n), renderAll()) }, k + 1);
+    }))));
+
+  // from: a track, then the whole of it or one of its lines
+  const from = h('section', { class: 'sq-box' }, h('h3', {}, h('span', {}, 'From ', h('b', {}, c.name))),
+    strip(c.st, src.project, (k) => (count(k) ? plural(count(k), 'line') : ''), (k) => {
+      c.st = k;
+      const n = range(0, Q.LINES).find((x) => held(k, x));
+      c.sn = n ?? null;
+      if (n !== undefined) c.dn = n;
+    }),
+    h('div', { class: 'pj-cp-what' },
+      h('button', { class: 'small' + (c.sn === null ? ' on' : ''), disabled: busy, onclick: () => ((c.sn = null), renderAll()) }, 'Whole track'),
+      h('span', { class: 'hint' }, count(c.st) ? 'or a line' : 'no lines')),
+    grid(c.sn, (n) => (held(c.st, n) ? ' has' : ''), (n) => (held(c.st, n) ? 'holds something' : 'empty'), (n) => ((c.sn = n), (c.dn = n)), (n) => held(c.st, n)));
+
+  // to: a track of this project, and for a line, its place
+  let to;
+  if (!seq48() || !S.seq.loaded) {
+    to = h('section', { class: 'sq-box' }, h('h3', {}, h('span', {}, 'To this project')),
+      h('p', { class: 'hint' }, S.conn?.info ? 'Needs Rotary Club 0.48 or later.' : 'Connect a BCR32.'));
+  } else {
+    const whole = c.sn === null;
+    if (!whole) need(c.dt, c.dn);
+    const head = (n) => {
+      const r = S.seq.peek(c.dt, n);
+      return r?.head ? Q.readHead(r.img) : null;
+    };
+    to = h('section', { class: 'sq-box' }, h('h3', {}, h('span', {}, 'To this project')),
+      strip(c.dt, S.seq.proj.img, () => '', (k) => (c.dt = k)),
+      whole ? h('p', { class: 'hint' }, 'Its settings and all 64 lines. The arrangements stay as they are.')
+        : grid(c.dn, (n) => {
+          const hd = head(n);
+          return (!hd ? ' unknown' : hd.has ? ' has' : '') + (S.seq.lineDirty(c.dt, n) ? ' dirty' : '');
+        }, (n) => {
+          const hd = head(n);
+          return !hd ? 'not read' : hd.has ? 'holds something: replaced' : 'empty';
+        }, (n) => (c.dn = n), () => true));
+  }
+  const srcMachine = Q.readTrack(src.project, c.st).machine;
+  const dstMachine = S.seq.loaded ? Q.readTrack(S.seq.proj.img, c.dt).machine : srcMachine;
+  const as = c.sn !== null && Q.engineOf(srcMachine) !== Q.engineOf(dstMachine) ? ` (as a ${Q.MACHINES[dstMachine]} line)` : '';
+  return h('div', { class: 'pj-copy' },
+    h('div', { class: 'pj-cp-cols' }, from, to),
+    h('div', { class: 'pj-cp-go' },
+      h('button', { class: 'primary', disabled: busy || !seq48() || !S.seq.loaded, onclick: copyNow }, 'Copy'),
+      h('span', {}, `${cpWhat(c)} → ${cpTo(c)}${as}`),
+      h('button', { disabled: busy, onclick: () => ((S.cp = null), renderAll()) }, 'Done')));
 }
 // Save, or Replace when another project has that file name
 function saveLabel() {

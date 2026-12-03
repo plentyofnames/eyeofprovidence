@@ -401,6 +401,49 @@ export class SeqStore {
     }
     this.tidy();
   }
+  // ---- copies from another project (a project file's sequencer, projfile.js)
+
+  // Line `from` (a line of space 6, or null: none) put at track t, line n, as a line of the
+  // track's machine here (Q.lineAs): made where the unit holds none, set where it holds one of that
+  // engine, made again where it holds one of another (REMAKE); none empties it. Read the line
+  // first (readLine), outside the undo step.
+  putLine(t, n, from) {
+    const r = this.line(t, n);
+    const there = r.dev?.[Q.L.HAS] === 1;
+    if (!from || from[Q.L.HAS] !== 1) {
+      if (there || r.img[Q.L.HAS] === 1) this.clearLine(t, n);
+      return r;
+    }
+    const l = Q.lineAs(from, Q.engineOf(Q.readTrack(this.proj.img, t).machine));
+    l[REMAKE] = Q.NONE;
+    if (!there) {
+      r.img.set(l);
+      r.made = true;
+    } else if (l[Q.L.ENGINE] !== r.dev[Q.L.ENGINE]) {
+      r.img.set(l);
+      r.img[REMAKE] = l[Q.L.ENGINE];
+    } else {
+      r.writableFrom(l);
+      r.img[REMAKE] = Q.NONE;
+    }
+    r.head = true;
+    return r;
+  }
+  // Track ts of a project file's sequencer put at track t: its settings (machine, channel,
+  // senders, chain...), then its 64 lines as putLine puts them. Its lines here read first; the
+  // arrangements stay as they are.
+  putTrack(t, seq, ts) {
+    const at = Q.trackAddr(t);
+    const from = Q.trackAddr(ts);
+    for (let off = 0; off < Q.TRACK_SIZE;) {
+      const f = Q.fieldAt(Q.SP.PROJECT, at + off);
+      const s = f.start - at;
+      if (f.kind === 'rw' && Q.fwHas(this.fw, f.since)) this.proj.img.set(seq.project.subarray(from + s, from + s + f.size), at + s);
+      off = s + f.size;
+    }
+    for (let n = 0; n < Q.LINES; n++) this.putLine(t, n, seq.lines.get(Q.lineIndex(ts, n)) ?? null);
+  }
+
   // The editor's sequencer as a project file takes it: {project, arrangements, lines} (the lines
   // that hold something here, read whole)
   projectData() {

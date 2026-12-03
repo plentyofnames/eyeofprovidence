@@ -554,6 +554,17 @@ export function newLine(machine) {
   const view = engine === ENGINE.CC ? CC_VIEW : NOTE_VIEW;
   return makeLine({ engine, unsaved: 1, filled: 0 }, view.map((id) => [id, []]));
 }
+// A line as a line of `engine` (ENGINE) holds it, as the unit carries one over to another engine
+// (0.21), in space 6's order for its kind (a WRITE's lanes go by place, NOTE_VIEW or CC_VIEW): its
+// settings as they are; each lane with the steps of the lane of the same id, or at its default.
+export function lineAs(b, engine) {
+  const hd = readHead(b);
+  const view = engine === ENGINE.CC ? CC_VIEW : NOTE_VIEW;
+  return makeLine({ ...hd, engine, unsaved: hd.unsaved ? 1 : 0 }, view.map((id) => {
+    const k = laneOf(b, id);
+    return [id, k < 0 ? [] : Array.from(readLane(b, k))];
+  }));
+}
 export const inLoop = (h, i) => (i - h.start + STEPS) % STEPS < h.length;
 
 // ---------------------------------------------------------------- lanes, decoded for the grid

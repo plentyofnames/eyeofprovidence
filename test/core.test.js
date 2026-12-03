@@ -1942,6 +1942,95 @@ test('0.48: a line emptied here, sent, undone: made again with its steps', async
   await throws(() => new SeqStore().readEverything(dev), /0\.48/, 'no firmware known: refused');
 });
 
+test('copy: a line as a line of another engine keeps the lanes of the same id, the others at their defaults', () => {
+  const L = Q.LANE;
+  const note = Q.makeLine({ engine: 0, length: 12, shuffle: 5, root: 9 }, Q.NOTE_VIEW.map((id) => [id, id === L.PITCH ? [40, 52] : id === L.MUTE ? [1, 0, 1] : id === L.CTRL_A ? [10, 20] : []]));
+  const zaq = Q.lineAs(note, Q.ENGINE.ZAQ);
+  eq(zaq[Q.L.ENGINE], 1, 'm303 -> zaq: the engine');
+  eqBytes(zaq.subarray(Q.L.LENGTH), note.subarray(Q.L.LENGTH), 'the same kind of line: the rest as it was');
+  const cc = Q.lineAs(note, Q.ENGINE.CC);
+  eq(json(Q.readHead(cc).ids), json(Q.CC_VIEW), 'a CC line\'s 12 lanes');
+  eq(json([cc[Q.L.LENGTH], cc[Q.L.SHUFFLE], cc[Q.L.ROOT]]), json([12, 5, 9]), 'its settings');
+  eq(json([...Q.readLane(cc, Q.laneOf(cc, L.MUTE)).slice(0, 3)]), '[1,0,1]', 'MUTE carried');
+  eq(json([...Q.readLane(cc, Q.laneOf(cc, L.CTRL_A)).slice(0, 2)]), '[10,20]', 'CTRL α carried');
+  eq(Q.readLane(cc, Q.laneOf(cc, 24))[0], Q.laneDefault(24), 'CC 3 at its default');
+  const back = Q.lineAs(cc, Q.ENGINE.M303);
+  eq(json([...Q.readLane(back, Q.laneOf(back, L.PITCH)).slice(0, 2)]), '[60,60]', 'back: PITCH at its default (a CC line has none)');
+  eq(json([...Q.readLane(back, Q.laneOf(back, L.CTRL_A)).slice(0, 2)]), '[10,20]', 'back: CTRL α as it was');
+  eqBytes(Q.lineAs(note, 0).subarray(0, Q.LANES_END), note.subarray(0, Q.LANES_END), "the same engine, in the view's order: as it is");
+  const odd = Q.makeLine({ engine: 1 }, [[L.VELO, [90]], [L.MUTE, [1]]]);
+  const fixed = Q.lineAs(odd, 1);
+  eq(json([Q.laneOf(fixed, L.MUTE), Q.laneOf(fixed, L.VELO), Q.readLane(fixed, Q.laneOf(fixed, L.VELO))[0]]), json([0, Q.NOTE_VIEW.indexOf(L.VELO), 90]), "lanes in another order: put in the view's by id");
+});
+
+test('copy from a project file: a line onto another track as a line of its machine; a whole track with its settings and lines; undo', async () => {
+  const fw = [0, 48];
+  const L = Q.LANE;
+  const src = new MockBcr32(demoImage(), { fw, speed: 'fast', seq: demoSequencer(fw) });
+  const a = new SeqStore();
+  a.connected(fw);
+  await a.readEverything(connect(src));
+  const file = F.decode(F.encode({ name: 'demo', fw, seq: a.projectData() }));
+
+  const mock = new MockBcr32(M.blankImage(), { fw, speed: 'fast', seq: otherUnit(fw) });
+  const dev = connect(mock);
+  const st = new SeqStore();
+  st.connected(fw);
+  await st.readAll(dev);
+  const hist = new History(M.blankImage(), { regions: () => st.regions() });
+  // the M303's T1-1 onto track 1's T1-1 (a Generic there, holding a zaq line); the CC line onto
+  // track 7's T1-2 (a Generic, empty there)
+  await st.readLine(dev, 0, 0, true);
+  await st.readLine(dev, 6, 1, true);
+  hist.record(() => {
+    st.putLine(0, 0, file.seq.lines.get(0));
+    st.putLine(6, 1, file.seq.lines.get(256));
+  });
+  eq(st.summary(), '2 lines', 'two lines to send');
+  eq(st.peek(0, 0).img[REMAKE], Q.NONE, 'a zaq line onto a zaq line: set, not made again');
+  hist.undo();
+  eq(st.chunks().length, 0, 'undone: nothing to send');
+  hist.redo();
+  let res = await st.send(dev);
+  eq(json([res.refused, res.notTaken]), '[[],[]]', 'all taken');
+  const u = mock.seq;
+  const one = u.lineBytes(0);
+  const m303 = file.seq.lines.get(0);
+  eq(one[Q.L.ENGINE], 1, 'track 1\'s T1-1: a zaq line still');
+  eqBytes(one.subarray(Q.L.LENGTH, Q.L.LANES), m303.subarray(Q.L.LENGTH, Q.L.LANES), 'the M303 line\'s settings');
+  eqBytes(one.subarray(Q.LANES_AT, Q.LANES_END), m303.subarray(Q.LANES_AT, Q.LANES_END), 'its steps');
+  const made = u.lineBytes(Q.lineIndex(6, 1));
+  const ccl = file.seq.lines.get(256);
+  eq(made[Q.L.ENGINE], 1, 'track 7\'s T1-2 made a zaq line');
+  for (const id of [L.MUTE, L.CTRL_A, L.CTRL_B, L.DELAY]) {
+    eq(json([...Q.readLane(made, Q.laneOf(made, id))]), json([...Q.readLane(ccl, Q.laneOf(ccl, id))]), `lane ${id} carried`);
+  }
+  eq(Q.readLane(made, Q.laneOf(made, L.PITCH))[0], 60, 'PITCH at its default');
+
+  // whole tracks: track 4 (Plaits Chords, one line) onto track 3 (off here); track 16 (off,
+  // no lines) onto track 7 (a Generic with two lines now)
+  for (const t of [2, 6]) for (let n = 0; n < Q.LINES; n++) await st.readLine(dev, t, n, true);
+  hist.record(() => {
+    st.putTrack(2, file.seq, 3);
+    st.putTrack(6, file.seq, 15);
+  });
+  eq(st.summary(), '2 tracks, 3 lines', 'two tracks, a line made, two emptied');
+  res = await st.send(dev);
+  eq(json([res.refused, res.notTaken]), '[[],[]]', 'all taken');
+  for (const [t, ts] of [[2, 3], [6, 15]]) {
+    for (let off = 0; off < Q.TRACK_SIZE; off++) {
+      const f = Q.fieldAt(4, Q.trackAddr(t) + off);
+      if (f.kind === 'rw') eq(u.proj[Q.trackAddr(t) + off], file.seq.project[Q.trackAddr(ts) + off], `track ${t + 1} ${f.name || off}`);
+    }
+  }
+  const pc = u.lineBytes(Q.lineIndex(2, 0));
+  eqBytes(pc.subarray(Q.L.ENGINE, Q.L.LANES), file.seq.lines.get(192).subarray(Q.L.ENGINE, Q.L.LANES), 'track 3\'s T1-1: track 4\'s, engine and settings');
+  eqBytes(pc.subarray(Q.LANES_AT, Q.LANES_END), file.seq.lines.get(192).subarray(Q.LANES_AT, Q.LANES_END), 'its steps');
+  eq(json([...u.lines.keys()].filter((i) => Math.floor(i / Q.LINES) === 6)), '[]', 'track 7: no lines');
+  await st.readEverything(dev);
+  eq(st.dirtyBytes(), 0, 'read again: nothing to send');
+});
+
 // load(path) returns a file's bytes, or null (for optional local files; none needed now).
 export async function runTests(load, report = console.log) {
   let failed = 0;
