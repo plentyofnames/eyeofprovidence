@@ -45,6 +45,7 @@ const S = {
   projects: new Folder(), // the projects folder (projects.js)
   proj: { name: '', file: '' }, // the project opened or saved last: its name, its file in the folder
   pjName: '', // the name in the Projects view's field
+  pjRen: null, // {file, name}: a file in the folder being renamed
   pending: null, // {name, seq}: a project's sequencer opened offline, opened when a BCR32 connects
   saveSeq: false, // a project's sequencer opened: Send ends with SAVE (0.48), so the unit keeps it
   cp: null, // copying from a project: {file | unit, name, seq, st, sn (null: the whole track), dt, dn, dst}
@@ -775,17 +776,45 @@ async function downloadProject() {
 
 async function openFromFolder(item, which) {
   try {
-    await openProject(F.decode(await S.projects.read(item.file)), which, item.file);
+    await openProject(F.decode(await S.projects.read(item.file)), which, item.file, item.name);
   } catch (e) {
-    showError(e);
+    if (!fileGone(e, item)) showError(e);
   }
+}
+
+// A file renamed or removed in the Finder since the folder was read: said, and the folder read again
+function fileGone(e, item) {
+  if (e?.name !== 'NotFoundError') return false;
+  say(`${item.file} isn't in the folder any more.`, 'error');
+  refreshProjects();
+  return true;
+}
+
+// A file in the folder under a new name, the name in it too
+async function folderRename(item, name) {
+  const nm = String(name).trim();
+  if (!nm) return say('Name it first.', 'error');
+  try {
+    const file = await S.projects.rename(item.file, nm);
+    S.pjRen = null;
+    if (S.proj.file === item.file) {
+      if (S.pjName.trim() === S.proj.name) S.pjName = F.nameOf(file);
+      S.proj = { name: F.nameOf(file), file };
+    }
+    if (S.store.fileName === item.file) S.store.fileName = file;
+    if (S.cp?.file === item.file) Object.assign(S.cp, { file, name: F.nameOf(file) });
+    say(file === item.file ? `${file} renamed.` : `${item.file} is now ${file}.`, 'ok');
+  } catch (e) {
+    if (!fileGone(e, item)) showError(e);
+  }
+  await refreshProjects();
 }
 
 // A project made the editor's (which: 'both', 'seq' or 'pages'): its pages and its sequencer as
 // edits to send, one undo step. The sequencer once everything the unit holds is read (0.48);
 // offline, when a BCR32 connects. Send then saves it on the unit too.
-async function openProject(p, which, file = '') {
-  const name = p.name || F.nameOf(file) || 'project';
+async function openProject(p, which, file = '', named = '') {
+  const name = named || p.name || F.nameOf(file) || 'project';
   const pages = which !== 'seq' ? p.pages : null;
   let seq = which !== 'pages' ? p.seq : null;
   let note = '';
@@ -840,7 +869,7 @@ async function deleteProject(item) {
     if (S.proj.file === item.file) S.proj.file = '';
     say(`${item.file} moved to ${S.projects.name}/Deleted${to === item.file ? '' : ' as ' + to}.`);
   } catch (e) {
-    showError(e);
+    if (!fileGone(e, item)) showError(e);
   }
   await refreshProjects();
 }
@@ -882,17 +911,24 @@ function projectsView() {
   const list = f.list ?? [];
   if (!list.length) out.push(h('p', { class: 'hint' }, f.list ? 'No projects here yet.' : 'Reading…'));
   else {
-    out.push(h('div', { class: 'pj-list' }, list.map((item) => h('div', { class: 'pj-row' + (item.file === S.proj.file ? ' on' : '') + (item.error ? ' bad' : '') },
-      h('span', { class: 'nm', title: item.file }, item.name),
-      h('span', { class: 'what' }, item.error ?? item.summary),
-      h('span', { class: 'when' }, when(item.saved ?? new Date(item.modified))),
-      h('span', { class: 'acts' },
-        h('button', { disabled: busy || !!item.error, onclick: () => openFromFolder(item, 'both') }, 'Open'),
-        h('button', { disabled: busy || !item.hasSeq, onclick: () => openFromFolder(item, 'seq'), title: 'Only its sequencer' }, 'Sequencer'),
-        h('button', { disabled: busy || !item.hasPages, onclick: () => openFromFolder(item, 'pages'), title: 'Only its pages' }, 'Pages'),
-        h('button', { class: S.cp?.file === item.file ? 'on' : '', disabled: busy || !item.hasSeq, onclick: () => copyFrom(item), title: 'Copy a line or a track from it' }, 'Copy from'),
-        unit49() ? h('button', { disabled: busy || !item.hasSeq || !S.un.list || freeSlot() === undefined, onclick: () => toUnit(item), title: 'Saved on the BCR32 as a project, not loaded' }, 'To unit') : null,
-        h('button', { class: 'danger-outline', disabled: busy, onclick: () => deleteProject(item), title: `To ${f.name}/Deleted` }, 'Delete'))))));
+    out.push(h('div', { class: 'pj-list' }, list.map((item) => {
+      const ren = S.pjRen?.file === item.file;
+      const nm = ren ? h('input', { class: 'pj-name pj-ren', type: 'text', value: S.pjRen.name, maxlength: 80, spellcheck: false, dataset: { key: 'folder-ren' },
+        oninput: (e) => (S.pjRen.name = e.target.value),
+        onkeydown: (e) => (e.key === 'Enter' ? folderRename(item, e.target.value) : e.key === 'Escape' ? ((S.pjRen = null), renderAll()) : null) })
+        : h('span', { class: 'nm', title: item.inner && item.inner !== item.name ? `${item.file} (saved as ${item.inner})` : item.file }, item.name);
+      const acts = ren ? [h('button', { class: 'primary', disabled: busy, onclick: () => folderRename(item, S.pjRen.name) }, 'Rename'),
+        h('button', { onclick: () => ((S.pjRen = null), renderAll()) }, 'Cancel')]
+        : [h('button', { disabled: busy || !!item.error, onclick: () => openFromFolder(item, 'both') }, 'Open'),
+          h('button', { disabled: busy || !item.hasSeq, onclick: () => openFromFolder(item, 'seq'), title: 'Only its sequencer' }, 'Sequencer'),
+          h('button', { disabled: busy || !item.hasPages, onclick: () => openFromFolder(item, 'pages'), title: 'Only its pages' }, 'Pages'),
+          h('button', { disabled: busy, onclick: () => ((S.pjRen = { file: item.file, name: item.name }), renderAll()) }, 'Rename'),
+          h('button', { class: S.cp?.file === item.file ? 'on' : '', disabled: busy || !item.hasSeq, onclick: () => copyFrom(item), title: 'Copy a line or a track from it' }, 'Copy from'),
+          unit49() ? h('button', { disabled: busy || !item.hasSeq || !S.un.list || freeSlot() === undefined, onclick: () => toUnit(item), title: 'Saved on the BCR32 as a project, not loaded' }, 'To unit') : null,
+          h('button', { class: 'danger-outline', disabled: busy, onclick: () => deleteProject(item), title: `To ${f.name}/Deleted` }, 'Delete')];
+      return h('div', { class: 'pj-row' + (item.file === S.proj.file ? ' on' : '') + (item.error ? ' bad' : '') },
+        nm, h('span', { class: 'what' }, item.error ?? item.summary), h('span', { class: 'when' }, when(item.saved ?? new Date(item.modified))), h('span', { class: 'acts' }, acts));
+    })));
   }
   return h('div', { class: 'projects' }, out);
 }
@@ -1038,7 +1074,7 @@ async function toUnit(item) {
     const n = freeSlot();
     if (n === undefined) return say('16 projects on the BCR32: delete one first.', 'error');
     const names = S.un.list.projects.map((x) => x.name);
-    let name = U.cleanName(p.name || item.name) ?? 'Project';
+    let name = U.cleanName(item.name) ?? U.cleanName(p.name) ?? 'Project';
     if (names.includes(name)) name = U.newName(names, name);
     const res = await job(`To the BCR32: ${name}`, async (j) => {
       await U.rename(S.conn.dev, n, name);
@@ -1055,7 +1091,7 @@ async function toUnit(item) {
     const issues = seqIssues(res);
     say(`${item.name} on the BCR32 as ${name}.${issues}`, issues ? 'error' : 'ok');
   } catch (e) {
-    showError(e);
+    if (!fileGone(e, item)) showError(e);
   }
   await refreshUnit();
 }
@@ -1177,9 +1213,9 @@ async function copyFrom(item) {
   try {
     const p = F.decode(await S.projects.read(item.file));
     if (!p.seq) return say(`${item.name}: no sequencer in it.`, 'error');
-    setCopySource({ file: item.file, unit: null, name: p.name || item.name, seq: p.seq });
+    setCopySource({ file: item.file, unit: null, name: item.name, seq: p.seq });
   } catch (e) {
-    showError(e);
+    if (!fileGone(e, item)) showError(e);
   }
   renderAll();
 }
@@ -2240,6 +2276,8 @@ function init() {
   });
   if (S.prefs.lastPort) $('#target').value = 'midi';
   S.projects.restore().then(() => S.view === 'projects' && refreshProjects());
+  // Back from the Finder: the folder read again, so files renamed or added there show
+  window.addEventListener('focus', () => S.view === 'projects' && S.projects.ready && !S.job && !S.pjRen && refreshProjects());
   claudeButton();
   renderAll();
   renderLog();

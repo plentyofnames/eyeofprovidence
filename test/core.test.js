@@ -13,6 +13,7 @@ import * as Q from '../js/seq.js';
 import * as O from '../js/seqops.js';
 import { SeqStore, Region, REMAKE } from '../js/seqstore.js';
 import * as F from '../js/projfile.js';
+import { Folder } from '../js/projects.js';
 import { SeqUnit, freshProject, freshArrs } from '../js/seqmock.js';
 import * as U from '../js/unit.js';
 import { seqClip, usedBy, lineNames } from '../js/seqclip.js';
@@ -1874,6 +1875,98 @@ function otherUnit(fw) {
   Q.setArr(arrs, 5, 'set', 1);
   return new SeqUnit({ fw, proj: p, arrs, lines });
 }
+
+// A folder as the File System Access API gives it, in memory; caseless as a Mac's: a name in
+// another case is the same file (it keeps the case it was made with)
+class FakeDir {
+  static clock = 0;
+  constructor(name = 'BCR32 Projects') {
+    this.name = name;
+    this.kind = 'directory';
+    this.files = new Map(); // name -> {text, at}
+    this.dirs = new Map();
+  }
+  find(n) {
+    for (const f of this.files.keys()) if (f.toLowerCase() === n.toLowerCase()) return f;
+    return null;
+  }
+  fileHandle(f) {
+    return {
+      kind: 'file', name: f,
+      getFile: async () => {
+        const x = this.files.get(this.find(f));
+        if (!x) throw Object.assign(new Error('gone'), { name: 'NotFoundError' });
+        return { text: async () => x.text, lastModified: x.at };
+      },
+      createWritable: async () => {
+        let buf = '';
+        return { write: async (t) => void (buf += t), close: async () => void this.files.set(this.find(f) ?? f, { text: buf, at: ++FakeDir.clock }) };
+      },
+    };
+  }
+  async *entries() {
+    for (const f of [...this.files.keys()]) yield [f, this.fileHandle(f)];
+    for (const [d, h] of this.dirs) yield [d, h];
+  }
+  async getFileHandle(n, o = {}) {
+    let f = this.find(n);
+    if (!f) {
+      if (!o.create) throw Object.assign(new Error(`${n}: not found`), { name: 'NotFoundError' });
+      this.files.set((f = n), { text: '', at: ++FakeDir.clock });
+    }
+    return this.fileHandle(f);
+  }
+  async removeEntry(n) {
+    const f = this.find(n);
+    if (!f) throw Object.assign(new Error(`${n}: not found`), { name: 'NotFoundError' });
+    this.files.delete(f);
+  }
+  async getDirectoryHandle(n, o = {}) {
+    if (!this.dirs.has(n) && o.create) this.dirs.set(n, new FakeDir(n));
+    if (!this.dirs.has(n)) throw Object.assign(new Error(`${n}: not found`), { name: 'NotFoundError' });
+    return this.dirs.get(n);
+  }
+}
+
+test('the projects folder: each project by its file name, renamed in the Finder too; Rename changes the file and the name in it, refuses another file\'s name, takes a change of case', async () => {
+  const pages = demoImage();
+  const dir = new FakeDir();
+  const put = (file, name, saved) => dir.files.set(file, { text: F.encode({ name, fw: [0, 50], pages, saved: new Date(saved) }), at: ++FakeDir.clock });
+  put('Electro_old.rcproj', 'Electro', '2026-12-03T21:10:00Z'); // renamed in the Finder
+  put('Electro.rcproj', 'Electro', '2026-12-06T22:22:00Z');
+  dir.files.set('notes.txt', { text: 'hi', at: ++FakeDir.clock });
+  const f = new Folder();
+  eq(await f.use(dir, false), 'granted', 'the folder taken');
+  let list = await f.refresh();
+  eq(list.map((x) => x.name).join(','), 'Electro,Electro_old', 'by the file names, newest first; the .txt left out');
+  eq(list[1].inner, 'Electro', 'the name saved in it kept as inner');
+  const before = JSON.parse(dir.files.get('Electro_old.rcproj').text);
+
+  eq(await f.rename('Electro_old.rcproj', ' Electro 3 Dec '), 'Electro 3 Dec.rcproj', 'renamed');
+  assert(!dir.files.has('Electro_old.rcproj'), 'the old file gone');
+  const after = JSON.parse(dir.files.get('Electro 3 Dec.rcproj').text);
+  eq(after.name, 'Electro 3 Dec', 'the name in it too, trimmed');
+  eq(JSON.stringify({ ...after, name: 'x' }), JSON.stringify({ ...before, name: 'x' }), 'all else as it was, in its order');
+  eq(F.decode(dir.files.get('Electro 3 Dec.rcproj').text).name, 'Electro 3 Dec', 'and it reads');
+
+  await throws(() => f.rename('Electro 3 Dec.rcproj', 'electro'), /Electro\.rcproj is in the folder already|electro\.rcproj is in the folder already/, 'another file of that name (in any case)');
+  assert(dir.files.has('Electro 3 Dec.rcproj') && dir.files.has('Electro.rcproj'), 'both kept');
+
+  eq(await f.rename('Electro.rcproj', 'ELECTRO'), 'ELECTRO.rcproj', 'only the case changed');
+  eq([...dir.files.keys()].filter((x) => x.toLowerCase() === 'electro.rcproj').join(), 'ELECTRO.rcproj', 'one file, in the new case');
+  eq(JSON.parse(dir.files.get('ELECTRO.rcproj').text).name, 'ELECTRO', 'its name in it');
+  assert(![...dir.files.keys()].some((x) => x.endsWith('.renaming')), 'nothing left over');
+
+  eq(await f.rename('ELECTRO.rcproj', 'a/b:c'), 'abc.rcproj', 'what a Mac refuses taken out of the file name');
+  eq(JSON.parse(dir.files.get('abc.rcproj').text).name, 'a/b:c', 'the name in it as typed');
+
+  eq(await f.rename('notes.txt', 'Notes'), 'Notes.rcproj', 'a file that is no project renamed as it is');
+  eq(dir.files.get('Notes.rcproj').text, 'hi', 'its text untouched');
+
+  list = await f.refresh();
+  eq(list.map((x) => x.name).sort().join(','), 'Electro 3 Dec,Notes,abc', 'the list after');
+  await throws(() => f.read('Electro.rcproj'), /not found/, 'a file renamed away: NotFoundError, as the browser says');
+});
 
 test('0.48: a project from a file sent to a unit holding another: lines made, made again, emptied; then SAVE; undone, nothing to send', async () => {
   const fw = [0, 48];
