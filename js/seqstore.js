@@ -13,8 +13,23 @@ const OWN_ECHO_MS = 2000; // a 37 this soon after the editor's own Send is its e
 // the lanes), FF for none. Emptied first, then made as a line made here (a project from a file whose
 // track plays another machine there).
 export const REMAKE = Q.LINE_SIZE - 1;
+// A line put here whole over one the unit holds (putLine, a project opened): 1, else FF. Its steps
+// are all the editor's, so where Send lengthens it on the unit they're written over the steps the
+// unit repeats there (Region.repeated). Like REMAKE, a byte no READ fills and Send doesn't write.
+export const OVER = Q.LINE_SIZE - 2;
 const EMPTY_STEPS = new Uint8Array(Q.LINE_SIZE - Q.LANES_AT).fill(0xFF); // what an empty line's steps read
 const clearChunk = (r) => ({ off: 0, addr: r.base, data: Uint8Array.of(0) });
+// What WRITE c does to a line's steps on the unit, d its baseline: a LENGTH longer than the steps
+// it holds (filled, at least the old length) repeats those, counted from the line's start as it
+// was (lanes.c line_set_length, SEQ LEN on the unit). {f, n, s0} for Region.repeated, or null.
+function seqLen(d, c) {
+  if (c.space !== Q.SP.LINES || d?.[Q.L.HAS] !== 1) return null;
+  const k = Q.L.LENGTH - c.off;
+  if (k < 0 || k >= c.data.length) return null;
+  const n = c.data[k];
+  if (n < 1 || n > Q.STEPS || n === d[Q.L.LENGTH]) return null;
+  return { f: Math.min(Math.max(d[Q.L.FILLED], d[Q.L.LENGTH]), Q.STEPS), n, s0: d[Q.L.START] % Q.STEPS };
+}
 
 export class Region {
   // span: the bytes an edit can change, from the start (a line: its head); ctx: the store's {fw}
@@ -69,6 +84,25 @@ export class Region {
     if (!this.dev) return;
     this.conn ??= Uint8Array.from(this.dev);
     this.dev.set(data, off);
+  }
+  // A WRITE lengthened the line on the unit (seqLen): the steps it held repeat into the new ones
+  // there, and so in the baseline. Here they do too where a step wasn't edited (as SEQ LEN on the
+  // unit), except in a line put here whole (OVER): its steps are written over them.
+  repeated({ f, n, s0 }) {
+    const d = this.dev;
+    if (f && n > f) {
+      const own = this.img[OVER] === 1;
+      for (let k = 0; k < Math.min(d[Q.L.LANES], Q.MAX_LANES); k++) {
+        const at = (i) => Q.laneAddr(k) + 2 * ((s0 + i) % Q.STEPS);
+        for (let i = f; i < n; i++) {
+          const a = at(i);
+          const b = at(i % f);
+          if (!own && this.img[a] === d[a] && this.img[a + 1] === d[a + 1]) this.img.set(d.subarray(b, b + 2), a);
+          d.copyWithin(a, b, b + 2);
+        }
+      }
+    }
+    d[Q.L.FILLED] = Math.max(f, n);
   }
 
   chunks() {
@@ -415,6 +449,7 @@ export class SeqStore {
       } else {
         r.writableFrom(from);
         r.img[REMAKE] = Q.NONE;
+        r.img[OVER] = 1;
       }
     }
     this.tidy();
@@ -443,6 +478,7 @@ export class SeqStore {
     } else {
       r.writableFrom(l);
       r.img[REMAKE] = Q.NONE;
+      r.img[OVER] = 1;
     }
     r.head = true;
     return r;
@@ -600,12 +636,17 @@ export class SeqStore {
     const was = this.proj.dev && Uint8Array.from(this.proj.dev); // a machine changed: its lines read again
     let err = null;
     const queue = this.chunks();
+    const requeue = (r) => { // r's WRITEs again, from what its baseline is now
+      for (let k = queue.length - 1; k >= 0; k--) if (queue[k].region === r) queue.splice(k, 1);
+      queue.unshift(...r.chunks().map((x) => ({ ...x, space: r.space, region: r })));
+    };
     while (queue.length) {
       const c = queue.shift();
       if (dropped.has(c.region)) continue;
       // an empty line made here: this WRITE makes it on the unit (0.46); one emptied (0.48)
       const making = c.space === Q.SP.LINES && c.off === 0 && c.data[0] === 1 && c.region.dev?.[Q.L.HAS] !== 1;
       const emptying = c.space === Q.SP.LINES && c.off === 0 && c.data[0] === 0 && c.region.dev?.[Q.L.HAS] === 1;
+      const longer = seqLen(c.region.dev, c); // its steps repeat on the unit
       const why = stop();
       if (why) {
         err = Object.assign(new Error(why), { stopped: true });
@@ -633,6 +674,10 @@ export class SeqStore {
       done.push(c);
       step();
       const r = c.region;
+      if (longer) {
+        r.repeated(longer);
+        requeue(r);
+      }
       if (emptying && r.img[Q.L.HAS] === 1) {
         // emptied to be made again (another engine): read as empty, then on as a line made here
         c.remade = true; // not "not taken": it holds something again after
@@ -644,8 +689,7 @@ export class SeqStore {
           err = e;
           break;
         }
-        for (let k = queue.length - 1; k >= 0; k--) if (queue[k].region === r) queue.splice(k, 1);
-        queue.unshift(...r.chunks().map((x) => ({ ...x, space: r.space, region: r })));
+        requeue(r);
       }
       if (making) {
         // made on the unit: read it as made, then send only what was edited in it
@@ -656,8 +700,7 @@ export class SeqStore {
           err = e;
           break;
         }
-        for (let k = queue.length - 1; k >= 0; k--) if (queue[k].region === r) queue.splice(k, 1);
-        queue.unshift(...r.chunks().map((x) => ({ ...x, space: r.space, region: r })));
+        requeue(r);
       }
     }
     if (done.length) this.ownUntil = performance.now() + OWN_ECHO_MS;
@@ -667,6 +710,7 @@ export class SeqStore {
       err ??= e;
     }
     if (was) for (const t of SeqStore.engineMoved(was, this.proj.dev)) this.staleTrack(t);
+    for (const r of this.lines.values()) if (r.img[OVER] === 1 && !r.chunks().length) r.img[OVER] = Q.NONE; // sent whole
     if (err) throw err;
     return { sent: SeqStore.describe(done), refused, notTaken: [...new Set(done.filter((c) => !c.remade).flatMap((c) => SeqStore.names(c, true)))] };
   }

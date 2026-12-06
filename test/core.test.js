@@ -1991,6 +1991,81 @@ test('copy: an M303 line as a zaq line and back, carried over as the unit does (
   eq(json(lane(eighth, L.GATE).slice(0, 2)), '[10,119]', 'a line of 8ths: half that; a step long at most 119');
 });
 
+test('a line moved onto a shorter one: the unit repeats the old steps into the longer line (SEQ LEN), Send writes over them; root and scale go too', async () => {
+  const fw = [0, 49];
+  const L = Q.LANE;
+  const MINOR = Q.SCALES.find((s) => s.name === 'minor').mask;
+  const line = (set, vals) => Q.makeLine(set, Q.NOTE_VIEW.map((id) => [id, vals[id] ?? []]));
+  const at = (pairs, rest) => Array.from({ length: 64 }, (_, i) => pairs[i] ?? rest);
+  const p = freshProject();
+  Q.setTrack(p, 0, 'machine', Q.M.M303);
+  Q.setTrack(p, 1, 'machine', Q.M.GENERIC);
+  const sixteen = (f) => Array.from({ length: 16 }, (_, i) => f(i));
+  const lines = new Map([
+    // track 1, T1-1: 12 steps playing, 16 held (G1, every step, a CTRL α sweep); T3-1: a sparse bassline of 32
+    [Q.lineIndex(0, 0), line({ engine: 0, length: 12, filled: 16 }, { [L.PITCH]: sixteen(() => 43), [L.MUTE]: sixteen(() => 1), [L.CTRL_A]: sixteen((i) => 10 + i), [L.ACCENT]: [0, 1, 0, 0, 1] })],
+    [Q.lineIndex(0, 32), line({ engine: 0, length: 32 }, { [L.PITCH]: at({ 2: 40, 3: 40, 4: 28, 18: 40, 19: 40, 20: 28 }, 60), [L.MUTE]: at({ 2: 1, 3: 1, 4: 1, 18: 1, 19: 1, 20: 1 }, 0), [L.SLIDE]: at({ 2: 1, 18: 1 }, 0), [L.ACCENT]: at({ 4: 1, 20: 1 }, 0) })],
+    // T2-1: 8 steps from step 5; T2-2: 24 from step 1
+    [Q.lineIndex(0, 16), line({ engine: 0, length: 8, start: 4 }, { [L.PITCH]: at({ 4: 50, 5: 51, 6: 52, 7: 53, 8: 54, 9: 55, 10: 56, 11: 57 }, 60), [L.MUTE]: at({ 4: 1, 11: 1 }, 0) })],
+    [Q.lineIndex(0, 17), line({ engine: 0, length: 24 }, { [L.MUTE]: at({ 0: 1, 23: 1 }, 0) })],
+    // track 2, T1-1: 16 steps, none held (a LENGTH and a chord in them); T3-1: stabs of 32 in E minor
+    [Q.lineIndex(1, 0), line({ engine: 1, length: 16, filled: 0 }, { [L.NOTE_LEN]: [11], [L.CHORD]: at({ 8: 5 }, 0) })],
+    [Q.lineIndex(1, 32), line({ engine: 1, length: 32, root: 4, scale: MINOR }, { [L.PITCH]: at({ 0: 64, 16: 64 }, 60), [L.MUTE]: at({ 0: 1, 16: 1 }, 0) })],
+    // T1-2 in G minor; T3-2 the project's, its own shuffle
+    [Q.lineIndex(1, 1), line({ engine: 1, length: 32, root: 7, scale: MINOR }, { [L.MUTE]: [1] })],
+    [Q.lineIndex(1, 33), line({ engine: 1, length: 32, shuffle: 6 }, { [L.MUTE]: at({ 4: 1 }, 0), [L.VELO]: at({ 4: 72 }, 100) })],
+  ]);
+  const want = new Map([[0, 32], [16, 17], [64, 96], [65, 97]].map(([to, from]) => [to, Uint8Array.from(lines.get(from))]));
+  const mock = new MockBcr32(M.blankImage(), { fw, speed: 'fast', seq: new SeqUnit({ fw, proj: p, arrs: freshArrs(), lines }) });
+  const dev = connect(mock);
+  const st = new SeqStore();
+  st.connected(fw);
+  await st.readAll(dev);
+  await st.know(dev, 0, [0, 16, 17, 32]);
+  await st.know(dev, 1, [0, 1, 32, 33]);
+  const hist = new History(M.blankImage(), { regions: () => st.regions() });
+  hist.record(() => {
+    st.moveLines(0, [32], 0, 0);
+    st.putLines(0, 16, st.takeLines(0, [17]));
+    st.moveLines(1, [32, 33], 1, 0);
+  });
+  const res = await st.send(dev);
+  eq(json([res.refused, res.notTaken]), '[[],[]]', 'all taken');
+  for (const [i, w] of want) {
+    const u = mock.seq.lineBytes(i);
+    const name = `track ${Math.floor(i / 64) + 1} ${Q.lineName(i % 64)}`;
+    for (const k of ['length', 'start', 'shuffle', 'root', 'scale']) eq(Q.readHead(u)[k], Q.readHead(w)[k], `${name}: ${k}`);
+    for (const id of Q.NOTE_VIEW) eq(json([...Q.readLane(u, Q.laneOf(u, id))]), json([...Q.readLane(w, Q.laneOf(w, id))]), `${name}: lane ${Q.laneName(id)}, every step`);
+  }
+  await st.readEverything(dev);
+  eq(st.dirtyBytes(), 0, 'read again: nothing to send');
+  dev.close();
+});
+
+test('a line made longer here: its steps repeat as SEQ LEN on the unit; a step edited in the new ones is kept', async () => {
+  const fw = [0, 49];
+  const L = Q.LANE;
+  const p = freshProject();
+  Q.setTrack(p, 0, 'machine', Q.M.M303);
+  const k = Q.NOTE_VIEW.indexOf(L.PITCH);
+  const b = Q.makeLine({ engine: 0, length: 16 }, Q.NOTE_VIEW.map((id) => [id, id === L.PITCH ? Array.from({ length: 16 }, (_, i) => 40 + i) : []]));
+  const mock = new MockBcr32(M.blankImage(), { fw, speed: 'fast', seq: new SeqUnit({ fw, proj: p, arrs: freshArrs(), lines: new Map([[0, b]]) }) });
+  const dev = connect(mock);
+  const st = new SeqStore();
+  st.connected(fw);
+  await st.readAll(dev);
+  await st.readLine(dev, 0, 0, true);
+  const r = st.peek(0, 0);
+  Q.setLine(r.img, 'length', 32);
+  Q.setStep(r.img, k, 20, 72);
+  await st.send(dev);
+  const want = Array.from({ length: 32 }, (_, i) => (i === 20 ? 72 : 40 + (i % 16)));
+  eq(json([...Q.readLane(mock.seq.lineBytes(0), k)].slice(0, 32)), json(want), 'the unit: steps 17-32 repeat 1-16, step 21 as edited');
+  eq(json([...Q.readLane(r.img, k)].slice(0, 32)), json(want), 'the editor shows the same');
+  eq(st.dirtyBytes(), 0, 'nothing more to send');
+  dev.close();
+});
+
 test('a machine of another engine: its lines read again, carried over as the unit loads them; the unit keeps them until edited', async () => {
   const fw = [0, 49];
   const L = Q.LANE;
