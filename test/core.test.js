@@ -1154,12 +1154,16 @@ test('sequencer: Send writes only the changed fields, two-byte fields whole and 
   const q = Uint8Array.from(p0);
   Q.setProject(q, 'tempo', 15000);
   for (const [k, v] of [['shuffle', 3], ['sync', 1], ['clockIn', 1], ['pcIn', 1], ['pcOut', 2], ['pcCh', 5], ['scale', 0x0AB], ['root', 4]]) Q.setProject(q, k, v);
-  for (const max of [2, 3, 5, 7]) {
+  for (const max of [3, 5, 7]) {
     ch = Q.seqChunks(4, q, p0, { max });
     checkAligned(4, ch);
     assert(ch.every((c) => c.data.length <= max), `max ${max}`);
-    eq(ch.reduce((n, c) => n + c.data.length, 0), 11, `all 11 bytes (max ${max})`);
+    eq(ch.reduce((n, c) => n + c.data.length, 0), 14, `all 14 bytes, the timing's 3 with the shuffle byte (max ${max})`);
   }
+  ch = Q.seqChunks(4, q, p0, { max: 2, fw: [0, 50] });
+  checkAligned(4, ch);
+  assert(ch.every((c) => c.data.length <= 2), 'max 2');
+  eq(ch.reduce((n, c) => n + c.data.length, 0), 11, 'to 0.50: all 11 bytes, no timing');
   // space 5
   const a = freshArrs();
   Q.setArr(a, 3, 'used', 1);
@@ -1746,7 +1750,17 @@ test("0.46: a line's steps by name (seqops): lanes, words, ops, describe", () =>
   eq(O.applyOp(b, { op: 'line', length: 8, shuffle: '58 %' }, ctx) > 0, true);
   const d = O.describeLine(b, Q.M.GENERIC);
   eq(d.length, 8);
-  eq(d.shuffle, '58 %');
+  eq(d.timing, 'Shuffle 58 %', 'a shuffle of 58 % (up to 0.50): the same 58 %');
+  eq(O.applyOp(b, { op: 'line', timing: 'Trip A 1/9' }, ctx) > 0, true);
+  eq(O.describeLine(b, Q.M.GENERIC).timing, 'Trip A 55.6 % (s3)', 'a timing as Stolperbeats has it');
+  for (const [x, want] of [['shake s7', [0, 4200]], ['Clave E 59 %', [10, 9 * 252]], ['push 57.1 %', [1, 1800]], ['Clave D 56.3 %', [9, 1575]], ['Trip B', [3, 0]], ["project's", [Q.NONE, 0]]]) {
+    eq(json(O.parseTiming(x)), json(want), `timing "${x}"`);
+  }
+  for (const x of ['Trip D 60 %', 'Push 20 %', 'Trip C s3', 'Swing 60 %']) {
+    let bad = false;
+    try { O.parseTiming(x); } catch { bad = true; }
+    assert(bad, `timing "${x}" refused`);
+  }
   eq(d.steps.filter((x) => x.MUTE === 'plays').map((x) => x.step).join(','), '2,6', 'the loop of 8: trigs on 2 and 6');
   let threw = false;
   try { O.applyOp(Q.emptyLine(), { op: 'set', lane: 'MUTE', value: 'plays' }, ctx); } catch { threw = true; }
@@ -2005,7 +2019,7 @@ test('0.48: a project from a file sent to a unit holding another: lines made, ma
   }
   for (let off = 0; off < Q.PROJ_SIZE; off++) {
     const f = Q.fieldAt(4, off);
-    if (f.kind === 'rw') eq(u.proj[off], file.seq.project[off], `project ${f.name || off}`);
+    if (f.kind === 'rw' && Q.fwHas(fw, f.since)) eq(u.proj[off], file.seq.project[off], `project ${f.name || off}`);
   }
   eqBytes(u.arrs, file.seq.arrangements, 'arrangements');
   eq(u.anyUnsaved(), true, 'sent: not saved yet');
@@ -2455,6 +2469,65 @@ test('copy and paste in the view (seqclip): asked before replacing, moving, dele
   eq(json([S.clip.steps.all, S.clip.steps.lanes.length]), json([true, Q.NOTE_VIEW.length]), 'every lane');
   clip.pasteSteps(1, 0, 62);
   eq(S.sv.sel.b, 63, 'past step 64 left out');
+});
+
+test('0.51: the timings: the project\'s and a line\'s, sent as one field with the shuffle byte; a 0.50 unit gets the shuffle byte only', async () => {
+  eq(Q.timingSteps(0).length, 55, 'Shuffle: 50-99 %, and 1/7, 1/6, 2/9, 1/4, 1/3 between (1/5 is 60 %)');
+  eq(json(Q.timingSteps(5).slice(-2)), json([8 * 252, 9 * 252]), 'Trip D to 59 %');
+  eq(Q.timingSteps(5).includes(1400) && Q.timingSteps(5).length, 11, 'Trip D: 50-59 % and 1/9');
+  eq(Q.timingName(2, 1400), 'Trip A 55.6 % (s3)');
+  eq(json([1400, 1575, 1800, 2100, 2520, 2800, 3150, 4200, 6300, 0].map(Q.timingPct)),
+    json(['55.6 %', '56.3 %', '57.1 %', '58.3 %', '60 %', '61.1 %', '62.5 %', '66.7 %', '75 %', '50 %']), 'as Plock shows them on the Rytm: 50 + 50 x the 16ths');
+  eq(Q.timingToLegacy(0, 8 * 252), 8, 'Shuffle 58 %: the shuffle byte 8, 58 % as before');
+  eq(Q.timingToLegacy(0, 1800), -1, '57.1 %: none');
+  const { mock, dev, st, unit } = await seqLinked([0, 51]);
+  let p = Q.readProject(unit());
+  eq(json([p.timing, p.amount]), json([0, 4 * 252]), 'the demo\'s project: Shuffle 54 %');
+  await st.readLine(dev, 1, 1, false);
+  eq(json([Q.readHead(st.peek(1, 1).img).timing, Q.readHead(st.peek(1, 1).img).amount]), json([2, 1400]), 'T2-2: its own Trip A 1/9');
+  // the project's: Trip D 1/9; T1-1 its own Clave D 1/8; T2-2 back to the project's
+  Q.setProjectTiming(st.proj.img, 5, 1400);
+  await st.readLine(dev, 0, 0, false);
+  Q.setLineTiming(st.peek(0, 0).img, 9, 1575);
+  Q.setLineTiming(st.peek(1, 1).img, Q.NONE);
+  const ch = st.chunks();
+  assert(ch.some((c) => c.space === 4 && c.addr <= Q.P.TIMING && c.addr + c.data.length >= Q.P.TIMING + 3), 'the timing whole');
+  await st.send(dev);
+  p = Q.readProject(unit());
+  eq(json([p.timing, p.amount, unit()[Q.P.SHUFFLE]]), json([5, 1400, 0xFF]), 'the unit: Trip D 1/9, no shuffle byte');
+  let l = mock.seq.read(6, Q.lineAddr(0, 0), Q.HEAD_SIZE);
+  eq(json([Q.readHead(l).timing, Q.readHead(l).amount, l[Q.L.SHUFFLE]]), json([9, 1575, 0xFF]), 'T1-1: Clave D 1/8');
+  l = mock.seq.read(6, Q.lineAddr(1, 1), Q.HEAD_SIZE);
+  eq(json([Q.readHead(l).timing, l[Q.L.SHUFFLE], l[Q.L.AMOUNT]]), json([Q.NONE, 0, 0]), 'T2-2: the project\'s');
+  await st.readEverything(dev);
+  eq(st.dirtyBytes(), 0, 'read again: the same');
+  // the unit's rules: an amount past the shape's ignored; the shuffle byte a Shuffle; a shape keeps the amount within it
+  await dev.write(Q.P.AMOUNT, [0xC4, 0x09], Q.SP.PROJECT);
+  eq(Q.readProject(unit()).amount, 1400, '2500 past Trip D\'s 59 % (2268): ignored');
+  await dev.write(Q.P.AMOUNT, [0xDC, 0x08], Q.SP.PROJECT);
+  eq(Q.readProject(unit()).amount, 2268, 'its 59 %: taken');
+  await dev.write(Q.P.SHUFFLE, [9], Q.SP.PROJECT);
+  eq(json([Q.readProject(unit()).timing, Q.readProject(unit()).amount]), json([0, 9 * 252]), 'the shuffle byte 9: Shuffle 59 %');
+  await dev.write(Q.P.TIMING, [10], Q.SP.PROJECT);
+  eq(json([Q.readProject(unit()).timing, Q.readProject(unit()).amount]), json([10, 9 * 252]), 'Clave E: 59 % kept, its most');
+  await dev.write(Q.lineAddr(1, 1) + Q.L.AMOUNT, [100, 0], Q.SP.LINES);
+  eq(Q.readHead(mock.seq.read(6, Q.lineAddr(1, 1), Q.HEAD_SIZE)).amount, 0, 'a line on the project\'s: its amount ignored');
+  dev.close();
+  // 0.50: the shuffle byte only, read as a Shuffle
+  const old = await seqLinked([0, 50]);
+  await old.st.readLine(old.dev, 1, 1, false);
+  const hd = Q.readHead(old.st.peek(1, 1).img);
+  eq(json([hd.timing, hd.amount]), json([0, 8 * 252]), '0.50: T2-2\'s shuffle byte 9, Shuffle 58 %');
+  eqBytes(old.mock.seq.read(6, Q.lineAddr(1, 1) + Q.L.TIMING, 4), [0xFF, 0xFF, 0xFF, 0xFF], '0.50: no timing bytes');
+  Q.setLine(old.st.peek(1, 1).img, 'shuffle', 12);
+  Q.setProject(old.st.proj.img, 'shuffle', 7);
+  const sent = old.st.chunks();
+  assert(sent.every((c) => !(c.space === 6 && c.addr % Q.LINE_SIZE >= Q.L.TIMING && c.addr % Q.LINE_SIZE < Q.L.TIMING + 4) && !(c.space === 4 && c.addr >= Q.P.TIMING && c.addr < Q.P.TIMING + 3)), 'no timing bytes to 0.50');
+  await old.st.send(old.dev);
+  eq(old.mock.seq.lineBytes(Q.lineIndex(1, 1))[Q.L.SHUFFLE], 12, '0.50: the shuffle byte');
+  await old.st.readEverything(old.dev);
+  eq(old.st.dirtyBytes(), 0, '0.50: read again, the same');
+  old.dev.close();
 });
 
 test('0.49 protocol: 50 and 51, the view spaces, space 7\'s names', () => {

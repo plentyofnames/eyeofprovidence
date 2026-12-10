@@ -16,6 +16,14 @@ import { lineNames } from './seqclip.js';
 
 const range = (a, b) => Array.from({ length: b - a }, (_, k) => a + k);
 const bpm = (v) => (v / 100).toFixed(2);
+// a timing's amounts as the panel's knob has them: every whole %, the Stolperbeats settings between
+// (their Shuffle n), and one set otherwise (from a host)
+function amountOpts(shape, now) {
+  const steps = Q.timingSteps(shape);
+  if (!steps.includes(now)) steps.push(now);
+  return steps.sort((a, b) => a - b).map((a) => ({ value: a, label: Q.timingPct(a) + (Q.timingStop(shape, a) ? ` · s${Q.timingStop(shape, a)}` : '') }));
+}
+const timingOpts = () => Q.TIMINGS.map((t, k) => ({ value: k, label: t.name }));
 const opts = (labels, from = 0) => labels.map((label, k) => ({ value: k + from, label }));
 
 let ctx;
@@ -131,7 +139,11 @@ function projectTab(p) {
   if (!Q.SCALES.some((s) => s.mask === p.scale)) scaleOpts.push({ value: p.scale, label: Q.scaleName(p.scale) });
   const proj = box('Project', h('div', { class: 'fields' },
     srow('Tempo', bpmField('ptempo', p.tempo, set('tempo', 'project tempo')), { dirty: ch(Q.P.TEMPO, 2), hint: 'BPM' }),
-    srow('Shuffle', ui.selectField('pshuffle', range(0, 26).map((v) => ({ value: v, label: `${50 + v} %` })), p.shuffle, set('shuffle', 'shuffle')), { dirty: ch(Q.P.SHUFFLE) }),
+    ...(has(51) ? [
+      srow('Timing', ui.selectField('ptiming', timingOpts(), p.timing, set('timing', 'timing')), { dirty: ch(Q.P.TIMING, 3), title: 'The Stolperbeats timings; a line\'s own wins' }),
+      srow('Amount', ui.selectField('pamount', amountOpts(p.timing, p.amount), p.amount, set('amount', 'timing amount')),
+        { dirty: ch(Q.P.TIMING, 3), title: '50 % straight, as the Rytm\'s swing; s: the Stolperbeats setting (their Shuffle n)' }),
+    ] : [srow('Shuffle', ui.selectField('pshuffle', range(0, 26).map((v) => ({ value: v, label: `${50 + v} %` })), p.shuffle, set('shuffle', 'shuffle')), { dirty: ch(Q.P.SHUFFLE) })]),
     srow('Sync', ui.selectField('psync', opts(Q.SYNCS), p.sync, set('sync', 'sync')), { dirty: ch(Q.P.SYNC) }),
     srow('Clock in', ui.selectField('pclock', opts(Q.CLOCK_INS), p.clockIn, set('clockIn', 'clock in')), { dirty: ch(Q.P.CLOCK_IN) }),
     has(40) ? srow('Clock out', ui.selectField('pclockout', Q.CLOCK_OUTS.map(([value, label]) => ({ value, label })), p.clockOut, set('clockOut', 'clock out')),
@@ -348,8 +360,8 @@ function lineBox(t, n, tr) {
     srow('Offset', ui.numField('loff', hd.offset, 0, Math.max(0, hd.length - 1), set('offset'), off), { dirty: ch(Q.L.OFFSET), enabled: !off, hint: `0–${Math.max(0, hd.length - 1)}` }),
     srow('Step', ui.selectField('lstep', opts(Q.STEP_NAMES), hd.step, set('step'), off), { dirty: ch(Q.L.STEP), enabled: !off }),
     srow('Direction', ui.selectField('ldir', opts(Q.DIRECTIONS), hd.direction, set('direction'), off), { dirty: ch(Q.L.DIRECTION), enabled: !off }),
-    srow('Shuffle', ui.selectField('lshuf', [{ value: 0, label: `project's (${50 + p.shuffle} %)` }, ...range(1, 27).map((v) => ({ value: v, label: `${49 + v} %` }))], hd.shuffle, set('shuffle'), off),
-      { dirty: ch(Q.L.SHUFFLE), enabled: !off }),
+    ...(has(51) ? lineTimingRows(img, n, r, hd, p, off) : [srow('Shuffle', ui.selectField('lshuf', [{ value: 0, label: `project's (${50 + p.shuffle} %)` }, ...range(1, 27).map((v) => ({ value: v, label: `${49 + v} %` }))], hd.shuffle, set('shuffle'), off),
+      { dirty: ch(Q.L.SHUFFLE), enabled: !off })]),
     srow('Root', ui.selectField('lroot', [{ value: Q.NONE, label: `project's (${Q.ROOTS[p.root] ?? '?'})` }, ...opts(Q.ROOTS)], hd.root, set('root'), off), { dirty: ch(Q.L.ROOT), enabled: !off }),
     srow('Scale', ui.selectField('lscale', scaleOpts, hd.scale, set('scale'), off), { dirty: ch(Q.L.SCALE, 2), enabled: !off }),
   ];
@@ -358,6 +370,19 @@ function lineBox(t, n, tr) {
       onclick: () => ctx.edit(() => S.seq.makeLine(t, n, tr.machine), { label: `make ${Q.lineName(n)}` }) }, 'Make line')
     : null;
   return box(title, [make, h('div', { class: 'fields' }, rows)], { cls: 'line', extra: flags ? h('span', { class: 'hint' }, ' · ' + flags) : null });
+}
+
+// 0.51: a line's timing (the project's, or its own: leaving the project's takes its amount) and amount
+function lineTimingRows(img, n, r, hd, p, off) {
+  const own = hd.timing !== Q.NONE;
+  const edit = (fn, what) => ctx.edit(fn, { key: `l${r.index}${what}`, label: `${Q.lineName(n)} ${what}` });
+  const dirty = r.changed(Q.L.TIMING, 4);
+  return [
+    srow('Timing', ui.selectField('ltiming', [{ value: Q.NONE, label: `project's (${Q.timingName(p.timing, p.amount)})` }, ...timingOpts()], hd.timing,
+      (v) => edit(() => Q.setLineTiming(img, v, own ? hd.amount : p.amount), 'timing'), off), { dirty, enabled: !off }),
+    srow('Amount', ui.selectField('lamount', amountOpts(own ? hd.timing : p.timing, own ? hd.amount : p.amount), own ? hd.amount : p.amount,
+      (v) => edit(() => Q.setLineTiming(img, hd.timing, v), 'timing amount'), off || !own), { dirty, enabled: !off && own }),
+  ];
 }
 
 function stepsBox(t, n, tr) {

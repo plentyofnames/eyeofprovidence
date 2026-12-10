@@ -29,7 +29,7 @@ import * as U from './unit.js';
 const MOCK_KEY = 'eye-mock-store';
 const MOCK_SEQ_KEY = 'eye-mock-seq';
 const MOCK_PROJ_KEY = 'eye-mock-projects';
-const MOCK_FW = [0, 49]; // the demo unit: firmware 0.49, the unit's projects
+const MOCK_FW = [0, 51]; // the demo unit: firmware 0.51, the unit's projects and the timings
 const PREFS_KEY = 'eye-prefs';
 const CLIP_KEY = 'eye-clip';
 const MIN_FW = [0, 23];
@@ -230,7 +230,7 @@ function getMock() {
     const k = seq && localStorage.getItem(MOCK_PROJ_KEY);
     if (k) projects = JSON.parse(k);
   } catch {}
-  setMock(image ?? demoImage(), seq ?? demoSequencer(), projects);
+  setMock(image ?? demoImage(), seq ?? demoSequencer(MOCK_FW), projects);
   return S.mock;
 }
 function setMock(image, seq, projects = null) {
@@ -2162,7 +2162,7 @@ function renderMock() {
         h('div', { class: 'hint' }, `${m.stats.reads} reads · ${m.stats.writes} writes · ${m.stats.reloads} reloads · ${m.stats.edits} edits`),
         h('div', { class: 'mock-btns' },
           h('button', { class: 'small', onclick: () => m.powerCycle(), title: 'Back to the stored image; FH-2 sync on again' }, 'Power cycle'),
-          h('button', { class: 'small', onclick: () => (setMock(demoImage(), demoSequencer()), say('Demo BCR32 reset.')) }, 'Reset demo'),
+          h('button', { class: 'small', onclick: () => (setMock(demoImage(), demoSequencer(MOCK_FW)), say('Demo BCR32 reset.')) }, 'Reset demo'),
           h('button', { class: 'small', onclick: () => (setMock(M.blankImage(), new SeqUnit()), say('Demo BCR32 blank.')) }, 'Blank')),
         m.seq ? h('div', { class: 'mock-btns' }, h('span', { class: 'hint' }, 'Sequencer: '),
           h('button', { class: 'small', title: 'Recall the next arrangement, as on INST', onclick: () => mockRecall(m) }, 'Next arr'),

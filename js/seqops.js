@@ -331,12 +331,39 @@ export function describeLine(b, machine) {
   return {
     holds: true, unsaved: hd.unsaved, length: hd.length, start: hd.start + 1, offset: hd.offset,
     step: Q.STEP_NAMES[hd.step], direction: Q.DIRECTIONS[hd.direction],
-    shuffle: hd.shuffle ? `${49 + hd.shuffle} %` : "project's", root: hd.root === Q.NONE ? "project's" : Q.ROOTS[hd.root],
+    timing: hd.timing === Q.NONE ? "project's" : Q.timingName(hd.timing, hd.amount), root: hd.root === Q.NONE ? "project's" : Q.ROOTS[hd.root],
     scale: hd.scale ? Q.scaleName(hd.scale) : "project's", lanes: lanes.map((l) => l.name), defaults, steps,
   };
 }
 
 // ---------------------------------------------------------------- edit ops
+
+// A timing as words: "project's", or a shape and an amount: "Trip A 55.6 %" (50 + 50 x its 16ths, as
+// shown), "Trip A 1/9" (of a 16th), "Trip A s3" (the Stolperbeats setting); [shape or NONE, amount]
+export function parseTiming(x) {
+  const str = String(x).trim();
+  if (/project/i.test(str)) return [Q.NONE, 0];
+  const shape = Q.TIMINGS.map((t, k) => [t.name, k]).sort((a, b) => b[0].length - a[0].length).find(([nm]) => str.toLowerCase().startsWith(nm.toLowerCase()))?.[1]
+    ?? (/^shake\b/i.test(str) ? 0 : undefined);
+  const why = `timing ${JSON.stringify(x)}: "project's", or ${Q.TIMINGS.map((t) => t.name).join(', ')} and an amount ("56 %", "1/9", "s3")`;
+  if (shape === undefined) throw new Error(why);
+  const rest = str.replace(/^\S+(\s+[A-E](?=\s|$))?/i, '').trim();
+  const t = Q.TIMINGS[shape];
+  let a;
+  if (rest === '') a = 0;
+  else if (/^s\d$/i.test(rest)) {
+    a = t.stops.find(([, n]) => n === Number(rest.slice(1)))?.[0];
+    if (a === undefined) throw new Error(`${t.name} has no Stolperbeats setting ${rest}: ${t.stops.map(([, n]) => 's' + n).join(', ')}`);
+  } else if (/^\d+\s*\/\s*\d+$/.test(rest)) {
+    const [n, d] = rest.split('/').map(Number);
+    a = d ? Math.floor((Q.TIMING_UNIT * n) / d) : NaN;
+  } else if (/^\d+(\.\d+)?\s*%$/.test(rest)) {
+    const pc = Number(rest.replace('%', ''));
+    a = t.stops.find(([v]) => Q.timingPct(v) === Q.timingPct(Math.round((pc - 50) * Q.TIMING_PCT)))?.[0] ?? Math.round((pc - 50) * Q.TIMING_PCT);
+  } else throw new Error(why);
+  if (!(a >= 0 && a <= Q.timingMax(shape))) throw new Error(`${t.name}: 50-${t.max} %`);
+  return [shape, a];
+}
 
 // What apply takes, for help texts and the adapter
 export const OPS = {
@@ -345,7 +372,8 @@ export const OPS = {
   transpose: '{"op":"transpose","by":12,"steps":"loop"}: PITCH up or down in semitones',
   shift: '{"op":"shift","by":1,"lanes":["PITCH","MUTE"]}: the loop\'s steps one later (by -1: earlier), round the loop; lanes omitted: all',
   copy: '{"op":"copy","from":{"track":1,"line":"T1-2"},"steps":"1-16"}: another line\'s steps (same kind of line), each lane',
-  line: '{"op":"line","length":32,"step":"1/16","direction":"forward","shuffle":"58 %","root":"C","scale":"minor","start":1,"offset":0}: its settings',
+  line: '{"op":"line","length":32,"step":"1/16","direction":"forward","timing":"Trip A 1/9","root":"C","scale":"minor","start":1,"offset":0}: its settings; '
+    + `timing: "project's", or one of ${Q.TIMINGS.map((t) => t.name).join(', ')} with an amount as the Rytm's swing, 50 + 50 x its 16ths ("Push 56 %", 50 % none), a fraction of a 16th ("1/9") or the Stolperbeats setting ("s3")`,
 };
 
 // One op onto line bytes b (a line made, its lanes read); ctx {machine, fw, from(track, line) ->
@@ -422,10 +450,15 @@ export function applyOp(b, op, ctx) {
       if ('step' in op) Q.setLine(b, 'step', pick(Q.STEP_NAMES, op.step, 'step'));
       if ('direction' in op) Q.setLine(b, 'direction', pick(Q.DIRECTIONS, op.direction, 'direction'));
       if ('shuffle' in op) {
+        // up to 0.50: 50-75 % of an 8th
         const x = op.shuffle;
         const pc = typeof x === 'number' ? x : /project/i.test(String(x)) ? 0 : Number(String(x).replace('%', ''));
         if (pc !== 0 && !(pc >= 50 && pc <= 75)) throw new Error(`shuffle ${JSON.stringify(x)}: "project's" or 50-75 %`);
         Q.setLine(b, 'shuffle', pc ? pc - 49 : 0);
+      }
+      if ('timing' in op) {
+        const [shape, amount] = parseTiming(op.timing);
+        Q.setLineTiming(b, shape, amount);
       }
       if ('root' in op) Q.setLine(b, 'root', /project/i.test(String(op.root)) ? Q.NONE : pick(Q.ROOTS, op.root, 'root'));
       if ('scale' in op) {

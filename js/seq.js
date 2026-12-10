@@ -34,10 +34,10 @@ export const LANES_END = LANES_AT + MAX_LANES * LANE_SIZE; // 0x7C0: FF after
 export const SIZE = { 4: PROJ_SIZE, 5: ARRS_SIZE, 6: TRACKS * LINES * LINE_SIZE };
 export const NONE = 0xFF;
 
-export const P = { TEMPO: 0x10, SHUFFLE: 0x12, SYNC: 0x13, CLOCK_IN: 0x14, PC_IN: 0x15, PC_OUT: 0x16, PC_CH: 0x17, SCALE: 0x18, ROOT: 0x1A, RESET: 0x1B, CHANGE: 0x1C, ARR_LAST: 0x1D, TEMPO_NOW: 0x1E, LEVELS: 0x20, CLOCK_OUT: 0x21, TRANSPOSE_CH: 0x22, TRANSPOSE: 0x23, UNSAVED: 0x24, JACKS: 0x30, HELD: 0x40 };
+export const P = { TEMPO: 0x10, SHUFFLE: 0x12, SYNC: 0x13, CLOCK_IN: 0x14, PC_IN: 0x15, PC_OUT: 0x16, PC_CH: 0x17, SCALE: 0x18, ROOT: 0x1A, RESET: 0x1B, CHANGE: 0x1C, ARR_LAST: 0x1D, TEMPO_NOW: 0x1E, LEVELS: 0x20, CLOCK_OUT: 0x21, TRANSPOSE_CH: 0x22, TRANSPOSE: 0x23, UNSAVED: 0x24, TIMING: 0x25, AMOUNT: 0x26, JACKS: 0x30, HELD: 0x40 };
 export const T = { MACHINE: 0, CHANNEL: 1, OUTPUT: 2, A_TYPE: 3, A_CC: 4, B_TYPE: 5, B_CC: 6, MUTED: 7, CHORD_CC: 8, CHORD_TRIM: 9, TIMBRE_CC: 10, TIMBRE_TRIM: 11, WINDOW: 12, PLAYING: 13, CHAIN: 14, FOLLOWS: 16, CC_SENDERS: 17 };
 export const A = { USED: 0, OWN_TEMPO: 1, TEMPO: 2, SET: 4, MUTES: 6, LINE: 8, CHAIN_LO: 24, CHAIN_HI: 40 };
-export const L = { HAS: 0, UNSAVED: 1, ENGINE: 2, LENGTH: 3, START: 4, OFFSET: 5, STEP: 6, DIRECTION: 7, SHUFFLE: 8, ROOT: 9, SCALE: 10, LANES: 12, FILLED: 13, IDS: 0x10 };
+export const L = { HAS: 0, UNSAVED: 1, ENGINE: 2, LENGTH: 3, START: 4, OFFSET: 5, STEP: 6, DIRECTION: 7, SHUFFLE: 8, ROOT: 9, SCALE: 10, LANES: 12, FILLED: 13, IDS: 0x10, TIMING: 0x20, AMOUNT: 0x22 };
 
 export const trackAddr = (t) => TRACK_AT + TRACK_SIZE * t;
 export const jackAddr = (j) => P.JACKS + 2 * j; // j 0-3: CV 1-4, 4-7: Gate 1-4
@@ -86,6 +86,7 @@ const PROJ_TABLE = table(TRACK_AT, [
   [P.CLOCK_OUT, 1, 'rw', 'clock out', { since: 40 }], [P.TRANSPOSE_CH, 1, 'rw', 'transpose', { since: 40 }], [P.TRANSPOSE, 1, 'ro', '', { since: 40 }],
   ...Array.from({ length: 8 }, (_, j) => [jackAddr(j), 2, 'rw', JACK_NAMES[j]]), // a jack's track and kind go together
   [P.UNSAVED, 1, 'ro', '', { since: 48 }], // 0.48: a line or an arrangement not saved
+  [P.TIMING, 3, 'rw', 'timing', { since: 51 }], // 0.51: the timing and its amount go together
   ...Array.from({ length: TRACKS * 8 }, (_, k) => [P.HELD + k, 1, 'ro', '', { since: 48 }]), // 0.48: the lines holding something
 ]);
 const TRACK_TABLE = table(TRACK_SIZE, [
@@ -108,6 +109,7 @@ const LINE_TABLE = table(HEAD_SIZE, [
   ...[[L.LENGTH, 'length'], [L.START, 'start'], [L.OFFSET, 'offset'], [L.STEP, 'step'], [L.DIRECTION, 'direction'], [L.SHUFFLE, 'shuffle'], [L.ROOT, 'root']].map(([o, name]) => [o, 1, 'rw', name]),
   [L.SCALE, 2, 'rw', 'scale'], [L.LANES, 1, 'ro'], [L.FILLED, 1, 'ro'],
   ...Array.from({ length: MAX_LANES }, (_, k) => [L.IDS + k, 1, 'ro']),
+  [L.TIMING, 4, 'rw', 'timing', { since: 51 }], // 0.51: the timing (FF the project's), FF, the amount
 ]);
 
 // The field at addr of a space: {start, size, kind, since, bits, name} (start in the space; the
@@ -334,6 +336,53 @@ export function controlName(machine, type, cc) {
 }
 export const isM303Engine = (machine) => machine === M.M303 || machine === M.TD3;
 
+// ---------------------------------------------------------------- timings (0.51, fw/core/timing.c)
+
+// The Stolperbeats timings: step k of 4 (Clave: 8) from the bar moves factor[k] x amount 16ths. An
+// amount is in TIMING_UNIT parts of a 16th, shown as the Rytm's swing (Plock): 50 + 50 x its 16ths,
+// % (a whole % = 252 parts, the old shuffle's step); max, the last whole % shown before two steps
+// meet; stops, the Stolperbeats settings [amount, their Shuffle n] the knob stops on. Shuffle is their shake.
+export const TIMING_UNIT = 12600;
+export const TIMING_PCT = 252;
+const fr = (n, d) => Math.floor((TIMING_UNIT * n) / d);
+export const TIMINGS = [
+  { name: 'Shuffle', sb: 'shake', f: [0, 1, 0, 1], max: 99, stops: [[fr(1, 7), 2], [fr(1, 6), 5], [fr(1, 5), 4], [fr(2, 9), 3], [fr(1, 4), 6], [fr(1, 3), 7]] },
+  { name: 'Push', sb: 'push', f: [0, 1, 1, 1], max: 99, stops: [[fr(1, 9), 3], [fr(1, 7), 2], [fr(1, 6), 5], [fr(1, 5), 4], [fr(2, 9), 7], [fr(1, 4), 6]] },
+  { name: 'Trip A', sb: 'trip', f: [0, -1, 2, 1], max: 99, stops: [[fr(1, 9), 3], [fr(1, 5), 4], [fr(1, 3), 5]] },
+  { name: 'Trip B', sb: 'trip', f: [0, -1, 1, 1], max: 99, stops: [[fr(1, 2), 6]] },
+  { name: 'Trip C', sb: 'trip', f: [0, 1, 2, 3], max: 66, stops: [[fr(1, 7), 2]] },
+  { name: 'Trip D', sb: 'trip', f: [0, -5, 6, 5], max: 59, stops: [[fr(1, 9), 7]] },
+  { name: 'Clave A', sb: 'clave', f: [0, 1, 2, 0, 1, 2, 0, 1], max: 74, stops: [[fr(1, 7), 2], [fr(1, 5), 4]] },
+  { name: 'Clave B', sb: 'clave', f: [0, 1, 4, 0, 1, 4, 0, 1], max: 62, stops: [[fr(1, 9), 3]] },
+  { name: 'Clave C', sb: 'clave', f: [0, 2, 3, 0, 2, 3, 0, 2], max: 66, stops: [[fr(1, 6), 5]] },
+  { name: 'Clave D', sb: 'clave', f: [0, 1, 4, 0, 1, 4, 0, 0], max: 62, stops: [[fr(1, 8), 6]] },
+  { name: 'Clave E', sb: 'clave', f: [0, 2, 5, 0, 1, 5, 0, 1], max: 59, stops: [[fr(1, 9), 7]] },
+];
+export const timingMax = (shape) => (TIMINGS[shape] ? (TIMINGS[shape].max - 50) * TIMING_PCT : 0);
+// "58 %", "57.1 %" (timing.c timing_pct: to a tenth, half up)
+export function timingPct(a) {
+  const tenths = 500 + Math.floor((a * 10 + TIMING_PCT / 2) / TIMING_PCT);
+  return tenths % 10 ? `${Math.floor(tenths / 10)}.${tenths % 10} %` : `${tenths / 10} %`;
+}
+// the Stolperbeats setting an amount is (their Shuffle n), or 0
+export const timingStop = (shape, a) => TIMINGS[shape]?.stops.find(([x]) => x === a)?.[1] ?? 0;
+// "Trip A 55.6 % (s3)"
+export const timingName = (shape, a) => (TIMINGS[shape] ? `${TIMINGS[shape].name} ${timingPct(a)}${timingStop(shape, a) ? ` (s${timingStop(shape, a)})` : ''}` : '?');
+// the amounts the panel's knob goes through: every whole %, and the stops between, up to the most
+export function timingSteps(shape) {
+  const t = TIMINGS[shape];
+  if (!t) return [0];
+  const out = new Set(Array.from({ length: t.max - 50 + 1 }, (_, k) => k * TIMING_PCT));
+  for (const [x] of t.stops) out.add(x);
+  return [...out].sort((a, b) => a - b);
+}
+// the shuffle byte up to 0.50: 0-25, Shuffle at 50 + k % as it showed (k x 2.4 ticks); -1: not one
+export function timingToLegacy(shape, a) {
+  if (shape !== 0 || a % TIMING_PCT !== 0 || a > 25 * TIMING_PCT) return -1;
+  return a / TIMING_PCT;
+}
+export const legacyAmount = (k) => TIMING_PCT * k;
+
 // ---------------------------------------------------------------- space 4: the project
 
 export function readProject(b) {
@@ -345,7 +394,19 @@ export function readProject(b) {
     // 0.40 (FF before: not shown)
     clockOut: b[P.CLOCK_OUT], transposeCh: b[P.TRANSPOSE_CH], transpose: s8(b[P.TRANSPOSE]),
     jacks: Array.from({ length: 8 }, (_, j) => readJack(b, j)),
+    // 0.51: the timing (before: the shuffle byte, a Shuffle)
+    timing: b[P.TIMING] < TIMINGS.length ? b[P.TIMING] : 0,
+    amount: b[P.TIMING] < TIMINGS.length ? Math.min(u16(b, P.AMOUNT), timingMax(b[P.TIMING])) : b[P.SHUFFLE] <= 25 ? legacyAmount(b[P.SHUFFLE]) : 0,
   };
+}
+// The project's timing: the shape, its amount within it; the shuffle byte with it (FF: not a shuffle)
+export function setProjectTiming(b, shape, a) {
+  shape = clamp(shape, 0, TIMINGS.length - 1);
+  a = clamp(a, 0, timingMax(shape));
+  b[P.TIMING] = shape;
+  put16(b, P.AMOUNT, a);
+  const k = timingToLegacy(shape, a);
+  b[P.SHUFFLE] = k < 0 ? NONE : k;
 }
 // 0.48: the lines that hold something, from the project's bitmap (8 bytes a track, line n bit n % 8
 // of byte n / 8): line indices 64·t + n
@@ -366,6 +427,9 @@ const PROJ_FIELDS = {
   clockOut: [P.CLOCK_OUT, 1, 0, 7], transposeCh: [P.TRANSPOSE_CH, 1, 0, 16],
 };
 export function setProject(b, name, v) {
+  if (name === 'shuffle') return setProjectTiming(b, 0, legacyAmount(clamp(v, 0, 25))); // the byte up to 0.50
+  if (name === 'timing') return setProjectTiming(b, v, readProject(b).amount);
+  if (name === 'amount') return setProjectTiming(b, readProject(b).timing, v);
   const f = PROJ_FIELDS[name];
   if (!f) throw new Error('no project field ' + name);
   v = clamp(v, f[2], f[3]);
@@ -490,10 +554,34 @@ export function readHead(b) {
     step: b[L.STEP], direction: b[L.DIRECTION], shuffle: b[L.SHUFFLE], root: b[L.ROOT], scale: u16(b, L.SCALE),
     lanes: Math.min(b[L.LANES], MAX_LANES), filled: b[L.FILLED],
     ids: Array.from({ length: Math.min(b[L.LANES], MAX_LANES) }, (_, k) => b[L.IDS + k]),
+    ...lineTiming(b),
   };
 }
-const LINE_FIELDS = { length: [L.LENGTH, 1, 64], start: [L.START, 0, 63], offset: [L.OFFSET, 0, 63], step: [L.STEP, 0, 9], direction: [L.DIRECTION, 0, 4], shuffle: [L.SHUFFLE, 0, 26] };
+// A line's timing {timing, amount}: NONE the project's. 0.51 says it at 0x20; before, the shuffle byte
+function lineTiming(b) {
+  if (b[L.TIMING] < TIMINGS.length) return { timing: b[L.TIMING], amount: Math.min(u16(b, L.AMOUNT), timingMax(b[L.TIMING])) };
+  if (b[L.TIMING] === NONE && b[L.SHUFFLE] >= 1 && b[L.SHUFFLE] <= 26 && b[L.AMOUNT] === NONE) return { timing: 0, amount: legacyAmount(b[L.SHUFFLE] - 1) };
+  return { timing: NONE, amount: 0 };
+}
+// A line's own timing (shape NONE: the project's), the shuffle byte with it (FF: not a shuffle)
+export function setLineTiming(b, shape, a = 0) {
+  if (shape === NONE || shape === null || shape === undefined) {
+    b.set([NONE, NONE, 0, 0], L.TIMING);
+    b[L.SHUFFLE] = 0;
+    return;
+  }
+  shape = clamp(shape, 0, TIMINGS.length - 1);
+  a = clamp(a, 0, timingMax(shape));
+  b.set([shape, NONE], L.TIMING);
+  put16(b, L.AMOUNT, a);
+  const k = timingToLegacy(shape, a);
+  b[L.SHUFFLE] = k < 0 ? NONE : 1 + k;
+}
+const LINE_FIELDS = { length: [L.LENGTH, 1, 64], start: [L.START, 0, 63], offset: [L.OFFSET, 0, 63], step: [L.STEP, 0, 9], direction: [L.DIRECTION, 0, 4] };
 export function setLine(b, name, v) {
+  if (name === 'shuffle') return setLineTiming(b, v ? 0 : NONE, legacyAmount(clamp(v, 1, 26) - 1)); // the byte up to 0.50
+  if (name === 'timing') return setLineTiming(b, v, readHead(b).amount);
+  if (name === 'amount') return readHead(b).timing === NONE ? undefined : setLineTiming(b, readHead(b).timing, v);
   if (name === 'root') {
     b[L.ROOT] = v === NONE || v === null ? NONE : clamp(v, 0, 11);
     return;
@@ -718,17 +806,21 @@ export function emptyLine(unsaved = 0) {
   const b = new Uint8Array(LINE_SIZE).fill(0xFF);
   b.set([0, unsaved, 0, 16, 0, 0, 0, 0, 0, NONE, 0, 0, 0, 0], 0);
   b.fill(0, L.IDS, L.IDS + MAX_LANES);
+  setLineTiming(b, NONE); // 0.51
   return b;
 }
 // Each lane's resting value (lanes.c): what a step holds that was never set.
 export const LANE_DEFAULT = { 1: 0, 2: 70, 3: 2, 16: 60, 17: 100, 21: 128, 22: 128, 24: 128, 25: 128, 26: 128, 27: 128, 28: 128, 29: 128 };
-// A line holding lanes: settings {engine, length, start, offset, step, direction, shuffle, root,
-// scale, unsaved, filled}, lanes [[id, values]] (up to 64 values each; missing steps at the lane's default).
+// A line holding lanes: settings {engine, length, start, offset, step, direction, timing and amount
+// (or shuffle, the byte up to 0.50), root, scale, unsaved, filled}, lanes [[id, values]] (up to 64
+// values each; missing steps at the lane's default).
 export function makeLine(set, lanes) {
   const b = new Uint8Array(LINE_SIZE).fill(0xFF);
   const length = set.length ?? 16;
   b.set([1, set.unsaved ? 1 : 0, set.engine ?? 0, length, set.start ?? 0, set.offset ?? 0, set.step ?? 0, set.direction ?? 0, set.shuffle ?? 0, set.root ?? NONE], 0);
   put16(b, L.SCALE, set.scale ?? 0);
+  if (set.timing !== undefined) setLineTiming(b, set.timing, set.amount ?? 0);
+  else setLine(b, 'shuffle', set.shuffle ?? 0);
   b[L.LANES] = lanes.length;
   b[L.FILLED] = set.filled ?? length;
   b.fill(0, L.IDS, L.IDS + MAX_LANES);

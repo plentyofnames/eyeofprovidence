@@ -219,14 +219,14 @@ footer { max-width: 1000px; margin: 16px auto 0; font-size: 12px; color: var(--i
 
 <div class="top">
   <div class="brand">
-    <h1>Rotary Club <span>·</span> Handbook<span class="ver">M1 0.49</span></h1>
+    <h1>Rotary Club <span>·</span> Handbook<span class="ver">M1 0.51</span></h1>
     <div class="find"><input id="q" type="search" placeholder="Find a setting: tempo, glide, chord…" aria-label="Find a setting" autocomplete="off"></div>
   </div>
   <nav id="nav" aria-label="Pages"></nav>
 </div>
 <div id="results" class="results" hidden></div>
 <main id="page"></main>
-<footer><span>Rotary Club M1 0.49 for the BCR32 · docs/handbook.html</span><span>Editor: <a href="https://plentyofnam.es/eyeofprovidence/">plentyofnam.es/eyeofprovidence</a></span></footer>
+<footer><span>Rotary Club M1 0.51 for the BCR32 · docs/handbook.html</span><span>Editor: <a href="https://plentyofnam.es/eyeofprovidence/">plentyofnam.es/eyeofprovidence</a></span></footer>
 
 <script>
 "use strict";
@@ -389,7 +389,8 @@ const MACHINES = [
 const KG = { line: "#2f9e52", track: "#2f86cf", machine: "#7a5fd0", send: "#1f9a8e", jack: "#c9a40e" };
 const EDIT = [
   [1, "TEMPO", KG.line, "The tempo playing: 1 BPM a notch, quicker turns up to 4. Inverted: an arrangement's own. A push alone: back to the project's. INST held + a turn: the arrangement recalled last gets its own.", "0.1 BPM."],
-  [2, "SHUFFLE", KG.line, "The line's: the project's first, then 50–75 %. Inverted: its own."],
+  [2, "AMOUNT", KG.line, "The line's timing amount, as the Rytm's swing: the project's first, then 50 % (none) up. Stops on the Stolperbeats settings between (57.1 %, s2); a quick turn holds there. Inverted: its own.", "1 a notch."],
+  [3, "TIMING", KG.line, "The line's timing: the project's first, then SHUFFLE, PUSH, TRIP A–D, CLAVE A–E. Added to each step's DELAY. Inverted: its own."],
   [6, "SCALE", KG.line, "The line's: the project's first, then chromatic, major, minor, harm minor, mel minor, dorian, phrygian, lydian, mixolydian, locrian, maj pent, min pent, blues, whole tone."],
   [7, "ROOT", KG.line, "The line's: the project's first, then C … B."],
   [8, "TRANSPOSE", KG.line, "Right: the track follows the keyboard's transpose (the menu's TRANSPOSE). Left: fixed."],
@@ -423,7 +424,8 @@ const MENU = [
   ["PC CH", "The channel for both, 1–16."],
   ["TRANSPOSE", "off, or a channel: a note on it moves every track that follows (EDIT 8) by its distance from C3, ±48. Not kept."],
   ["TEMPO", "The project's tempo, 30–300 BPM, 1 a notch."],
-  ["SHUFFLE", "The project's: 50–75 %, the off 16ths late. A line's own wins (EDIT 2)."],
+  ["TIMING", "The project's timing: SHUFFLE (the off 16ths late), PUSH, TRIP A–D, CLAVE A–E. A line's own wins (EDIT 3)."],
+  ["AMOUNT", "How far, as the Rytm's swing: 50 % none, 100 % a whole 16th; the Stolperbeats settings between. A line's own wins (EDIT 2)."],
   ["SCALE", "The project's scale; a line's own wins (EDIT 6)."],
   ["ROOT", "The project's root; a line's own wins (EDIT 7)."],
   ["RESET", "off, or every 1–64 steps: all tracks back to their start. When it's on, it's the seam."],
@@ -643,7 +645,7 @@ function menuPage() {
       <dt>The project</dt><dd>This menu: one for all tracks.</dd>
       <dt>An arrangement</dt><dd>Its own tempo or the project's (INST, edit mode knob 1).</dd>
       <dt>A track</dt><dd>Edit mode: machine, output, channel, senders, jacks; whichever line plays.</dd>
-      <dt>A line</dt><dd>Edit mode knobs 2, 6, 7: its shuffle, scale, root; they go with it when copied.</dd></dl></section>
+      <dt>A line</dt><dd>Edit mode knobs 2, 3, 6, 7: its timing, scale, root; they go with it when copied.</dd></dl></section>
   </article>`;
 }
 

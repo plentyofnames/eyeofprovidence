@@ -196,7 +196,7 @@ export function demoSequencer(fw = [0, 41]) {
   const chordAt = { 0: [57, 7, 96], 4: [53, 11, 80], 8: [60, 2, 90], 12: [55, 9 + 64, 100] }; // Am7, Fmaj7, C, G7 +8va
   const at = (k, d) => Array.from({ length: 16 }, (_, i) => (chordAt[i] ? chordAt[i][k] : d));
   put(1, 0, { engine: 1 }, [[L.MUTE, on([0, 4, 8, 12])], [L.NOTE_LEN, at(0, 2).map((_, i) => (chordAt[i] ? 8 : 2))], [L.PITCH, at(0, 60)], [L.VELO, at(2, 100)], [L.CHORD, at(1, 0)]]);
-  put(1, 1, { engine: 1, length: 8, shuffle: 9 }, [[L.MUTE, on([1, 3, 6], 8)], [L.NOTE_LEN, new Array(8).fill(4)], [L.PITCH, [57, 57, 57, 60, 57, 57, 64, 57]], [L.VELO, new Array(8).fill(110)], [L.CHORD, new Array(8).fill(1)]]);
+  put(1, 1, { engine: 1, length: 8, ...(Q.fwHas(fw, 51) ? { timing: 2, amount: 1400 } : { shuffle: 9 }) }, [[L.MUTE, on([1, 3, 6], 8)], [L.NOTE_LEN, new Array(8).fill(4)], [L.PITCH, [57, 57, 57, 60, 57, 57, 64, 57]], [L.VELO, new Array(8).fill(110)], [L.CHORD, new Array(8).fill(1)]]);
   // track 3, the Knights Sampler: records a bar on step 1, plays slices of it
   const kn = { 0: [60, 100, 0], 3: [67, 80, 32], 6: [55, 90, 64], 8: [72, 127, 96], 11: [60, 70, 48 + 256], 14: [63, 100, 112] };
   const k3 = (k, d) => Array.from({ length: 16 }, (_, i) => (kn[i] ? kn[i][k] : d));

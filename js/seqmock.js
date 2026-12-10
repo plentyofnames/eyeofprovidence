@@ -18,6 +18,7 @@ export function freshProject() {
   b.set([1, Q.TRACKS, Q.TRACK_SIZE, Q.ARRS, Q.LINES], 0);
   Q.put16(b, Q.P.TEMPO, 12000);
   b.set([0, 0, 0, 0, 0, 9], Q.P.SHUFFLE); // shuffle, sync, clock in, PC in, PC out, PC channel 10
+  Q.setProjectTiming(b, 0, 0); // 0.51: Shuffle 0 %
   Q.put16(b, Q.P.SCALE, 0x0FFF);
   b.set([0, 0, 16, NONE], Q.P.ROOT); // root, reset, change, the arrangement recalled last
   Q.put16(b, Q.P.TEMPO_NOW, 12000);
@@ -84,6 +85,7 @@ export class SeqUnit {
       const a = addr + k;
       if (Math.floor(a / Q.LINE_SIZE) !== at) l = this.lineBytes((at = Math.floor(a / Q.LINE_SIZE)));
       out[k] = l[a % Q.LINE_SIZE];
+      if (a % Q.LINE_SIZE >= Q.L.TIMING && a % Q.LINE_SIZE < Q.L.AMOUNT + 2 && !this.has(51)) out[k] = NONE; // before 0.51: FF
     }
     return out;
   }
@@ -188,7 +190,17 @@ export class SeqUnit {
       const v = u16at(Q.P.TEMPO);
       if (v >= 3000 && v <= 30000) Q.put16(p, Q.P.TEMPO, v);
     }
-    byte(Q.P.SHUFFLE, (v) => v <= 25);
+    if (this.has(51)) {
+      // 0.51 (seqspace.c timing_in): the shuffle byte as a Shuffle, then the shape (the amount kept
+      // within it), then the amount if within the shape
+      const was = Q.readProject(p);
+      let shape = was.timing;
+      let amount = was.amount;
+      if (covers(addr, len, Q.P.SHUFFLE) && at(Q.P.SHUFFLE) <= 25) [shape, amount] = [0, Q.legacyAmount(at(Q.P.SHUFFLE))];
+      if (covers(addr, len, Q.P.TIMING) && at(Q.P.TIMING) < Q.TIMINGS.length) [shape, amount] = [at(Q.P.TIMING), Math.min(amount, Q.timingMax(at(Q.P.TIMING)))];
+      if (covers(addr, len, Q.P.AMOUNT, 2) && u16at(Q.P.AMOUNT) <= Q.timingMax(shape)) amount = u16at(Q.P.AMOUNT);
+      Q.setProjectTiming(p, shape, amount);
+    } else byte(Q.P.SHUFFLE, (v) => v <= 25);
     byte(Q.P.SYNC, (v) => v < 3);
     byte(Q.P.CLOCK_IN, (v) => v < 2);
     byte(Q.P.PC_IN, (v) => v < 3);
@@ -309,6 +321,7 @@ export class SeqUnit {
 
   _writeLine(l, off, src) {
     const before = l.slice(0, Q.L.LANES);
+    const beforeTiming = l.slice(Q.L.TIMING, Q.L.AMOUNT + 2);
     const has = (k) => off <= k && k < off + src.length;
     const v = (k) => src[k - off];
     if (has(Q.L.LENGTH) && v(Q.L.LENGTH) >= 1 && v(Q.L.LENGTH) <= 64 && v(Q.L.LENGTH) !== l[Q.L.LENGTH]) this._setLength(l, v(Q.L.LENGTH));
@@ -317,13 +330,27 @@ export class SeqUnit {
     l[Q.L.OFFSET] = offset < l[Q.L.LENGTH] ? offset : 0;
     if (has(Q.L.STEP) && v(Q.L.STEP) < 10) l[Q.L.STEP] = v(Q.L.STEP);
     if (has(Q.L.DIRECTION) && v(Q.L.DIRECTION) < 5) l[Q.L.DIRECTION] = v(Q.L.DIRECTION);
-    if (has(Q.L.SHUFFLE) && v(Q.L.SHUFFLE) <= 26) l[Q.L.SHUFFLE] = v(Q.L.SHUFFLE);
+    if (this.has(51)) {
+      // 0.51 (seqspace.c settings_in): the shuffle byte, then the timing (FF the project's), then
+      // its own timing's amount
+      let { timing, amount } = Q.readHead(l);
+      if (has(Q.L.SHUFFLE) && v(Q.L.SHUFFLE) <= 26) [timing, amount] = v(Q.L.SHUFFLE) ? [0, Q.legacyAmount(v(Q.L.SHUFFLE) - 1)] : [NONE, 0];
+      if (has(Q.L.TIMING) && (v(Q.L.TIMING) < Q.TIMINGS.length || v(Q.L.TIMING) === NONE)) {
+        timing = v(Q.L.TIMING);
+        amount = timing === NONE ? 0 : Math.min(amount, Q.timingMax(timing));
+      }
+      if (has(Q.L.AMOUNT) && has(Q.L.AMOUNT + 1) && timing !== NONE) {
+        const a = v(Q.L.AMOUNT) | (v(Q.L.AMOUNT + 1) << 8);
+        if (a <= Q.timingMax(timing)) amount = a;
+      }
+      Q.setLineTiming(l, timing, amount);
+    } else if (has(Q.L.SHUFFLE) && v(Q.L.SHUFFLE) <= 26) l[Q.L.SHUFFLE] = v(Q.L.SHUFFLE);
     if (has(Q.L.ROOT) && (v(Q.L.ROOT) < 12 || v(Q.L.ROOT) === NONE)) l[Q.L.ROOT] = v(Q.L.ROOT);
     if (has(Q.L.SCALE) && has(Q.L.SCALE + 1)) {
       const sc = v(Q.L.SCALE) | (v(Q.L.SCALE + 1) << 8);
       if (sc < 0x1000) Q.put16(l, Q.L.SCALE, sc);
     }
-    if (l.slice(0, Q.L.LANES).some((x, k) => x !== before[k])) l[Q.L.UNSAVED] = 1;
+    if (l.slice(0, Q.L.LANES).some((x, k) => x !== before[k]) || l.slice(Q.L.TIMING, Q.L.AMOUNT + 2).some((x, k) => x !== beforeTiming[k])) l[Q.L.UNSAVED] = 1;
   }
 
   // 0.46: the steps a WRITE covers, all or nothing (seqspace.c lanes_onto); false: refused
